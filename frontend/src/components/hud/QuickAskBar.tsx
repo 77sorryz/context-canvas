@@ -71,7 +71,7 @@ function readImageDimensions(dataUrl: string): Promise<{ w: number; h: number }>
   });
 }
 
-export const QuickAskBar: React.FC = () => {
+export const QuickAskBar: React.FC<{ onOpenShortcuts: () => void }> = ({ onOpenShortcuts }) => {
   const nodes = useGraphStore((s) => s.nodes);
   const theme = useGraphStore((s) => s.theme);
   const isTimelineOpen = useGraphStore((s) => s.isTimelineOpen);
@@ -365,6 +365,19 @@ export const QuickAskBar: React.FC = () => {
           </ul>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={(e) => {
+                // WebKit doesn't focus buttons on pointer clicks. Give the dialog a return target.
+                e.currentTarget.focus();
+                onOpenShortcuts();
+              }}
+              aria-haspopup="dialog"
+              aria-keyshortcuts="?"
+              className="border border-current px-2.5 py-1.5 text-[11px] font-mono"
+            >
+              Keyboard shortcuts <kbd>?</kbd>
+            </button>
             <button
               type="button"
               onClick={() => void handleRunUserSimulation()}

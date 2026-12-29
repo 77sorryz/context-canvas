@@ -125,6 +125,7 @@ export const CanvasToolbar: React.FC = () => {
               type="button"
               onClick={handleAutoArrange}
               aria-label="Auto-Arrange DAG Layout"
+              aria-keyshortcuts="Alt+Shift+A"
               className="group relative w-9 h-9 flex items-center justify-center text-black hover:bg-black hover:text-white transition-colors"
             >
               <LayoutGrid className="w-4 h-4" />
@@ -199,6 +200,7 @@ export const CanvasToolbar: React.FC = () => {
             type="button"
             onClick={handleAutoArrange}
             aria-label="Auto-Arrange DAG Layout"
+            aria-keyshortcuts="Alt+Shift+A"
             className="group relative w-10 h-10 rounded-xl border border-transparent text-slate-400 hover:bg-cyan-500/15 hover:text-cyan-300 hover:border-cyan-400/35 flex items-center justify-center transition-all duration-150 active:scale-[0.94]"
           >
             <LayoutGrid className="w-4 h-4 transition-transform duration-150 group-hover:scale-110" />

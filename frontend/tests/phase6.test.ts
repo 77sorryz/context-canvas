@@ -10,6 +10,7 @@ import {
   samplePaletteColor,
 } from '../src/utils/colorScales';
 import { useGraphStore } from '../src/store/useGraphStore';
+import { canvasShortcut } from '../src/utils/canvasShortcut';
 import { parseSseBuffer } from '../src/utils/streamClient';
 
 const originalFetch = globalThis.fetch;
@@ -49,6 +50,41 @@ describe('Phase 6 D3 colorScales & hallucination pruning helpers', () => {
     assert.equal(result.removedCount, 1);
     assert.equal(result.prunedText, 'Report within 6 hours.');
     assert.equal(result.keptTokens.length, 3);
+  });
+});
+
+describe('Canvas keyboard shortcuts', () => {
+  const key = {
+    key: '?', code: 'Slash', ctrlKey: false, metaKey: false, shiftKey: true, altKey: false,
+    isComposing: false, defaultPrevented: false, repeat: false,
+  };
+
+  it('opens help with ? and requires both modifiers for the canvas actions', () => {
+    assert.equal(canvasShortcut(key), 'help');
+    assert.equal(canvasShortcut({ ...key, key: 'A', code: 'KeyA' }), undefined);
+    const arrange = { ...key, key: 'Å', code: 'KeyA', altKey: true };
+    assert.equal(canvasShortcut(arrange), 'arrange');
+    assert.equal(canvasShortcut({ ...arrange, shiftKey: false }), undefined);
+    assert.equal(canvasShortcut({ ...arrange, ctrlKey: true }), undefined);
+    assert.equal(canvasShortcut({ ...arrange, key: 'T', code: 'KeyT' }), 'theme');
+  });
+
+  it('leaves typing, composition and handled or repeated events alone', () => {
+    for (const tagName of ['INPUT', 'TEXTAREA', 'SELECT']) {
+      assert.equal(canvasShortcut(key, { tagName, isContentEditable: false }), undefined);
+    }
+    assert.equal(canvasShortcut(key, { tagName: 'SPAN', isContentEditable: true }), undefined);
+    for (const flag of ['isComposing', 'defaultPrevented', 'repeat', 'ctrlKey', 'metaKey', 'altKey']) {
+      assert.equal(canvasShortcut({ ...key, [flag]: true }), undefined);
+    }
+  });
+
+  it('preserves the graph history bindings and leaves paste to Quick Ask', () => {
+    const undo = { ...key, key: 'z', ctrlKey: true, shiftKey: false };
+    assert.equal(canvasShortcut(undo), 'undo');
+    assert.equal(canvasShortcut({ ...undo, key: 'Z', shiftKey: true }), 'redo');
+    assert.equal(canvasShortcut({ ...undo, key: 'y', ctrlKey: false, metaKey: true }), 'redo');
+    assert.equal(canvasShortcut({ ...undo, key: 'v' }), undefined);
   });
 });
 
