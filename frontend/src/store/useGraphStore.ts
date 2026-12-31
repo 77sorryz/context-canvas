@@ -321,7 +321,7 @@ export interface GraphState {
   pruneHallucinatedTokens: (nodeId: string) => number;
 }
 
-const INITIAL_NODES: Node[] = [
+const INITIAL_INPUT_NODES: Node[] = [
   {
     id: 'node_sys_1',
     type: 'system',
@@ -330,7 +330,6 @@ const INITIAL_NODES: Node[] = [
       title: 'Compliance Persona',
       content:
         'You are an automated regulatory compliance audit assistant. Provide concise, legally binding summaries citing specific circulars.',
-      token_count: 28,
       pinned: true,
     },
   },
@@ -342,7 +341,6 @@ const INITIAL_NODES: Node[] = [
       title: 'RBI Circular §4.2',
       content:
         'Entities must report cyber security incidents to the CERT-In and RBI within 6 hours of detection.',
-      token_count: 48,
       muted: false,
       weight: 0.84,
       attribution_score: 0.84,
@@ -360,9 +358,18 @@ const INITIAL_NODES: Node[] = [
       title: 'Incident Reporting Query',
       content:
         'What is the mandatory timeframe for reporting cybersecurity incidents under RBI guidelines?',
-      token_count: 22,
     },
   },
+];
+
+const INITIAL_NODES: Node[] = [
+  ...INITIAL_INPUT_NODES.map((node) => ({
+    ...node,
+    data: {
+      ...node.data,
+      token_count: estimateTokenCount(String(node.data.content ?? '')),
+    },
+  })),
   {
     id: 'node_llm_1',
     type: 'llm_runner',
@@ -371,7 +378,7 @@ const INITIAL_NODES: Node[] = [
       title: 'Runner A (Primary)',
       model: 'llama3.2:1b',
       temperature: 0.2,
-      total_context_tokens: 98,
+      total_context_tokens: calculateTokens(INITIAL_INPUT_NODES),
       max_context_limit: 8192,
       output:
         'Under RBI Circular §4.2 guidelines, regulated entities must mandatorily report cybersecurity incidents within 6 hours of detection.',
@@ -415,6 +422,20 @@ function calculateTokens(nodes: Node[]): number {
     const tokens = explicit > 0 ? explicit : estimateTokenCount(String(n.data?.content || ''));
     return sum + tokens;
   }, 0);
+}
+
+function cloneForkData(data: Node['data']): Node['data'] {
+  const cloned = structuredClone(data);
+  delete cloned.attribution_score;
+  cloned.token_attention = [];
+  cloned.token_highlights = [];
+  return cloned;
+}
+
+function cloneForkEdgeData(data: Edge['data']): Edge['data'] {
+  const cloned = structuredClone(data ?? {});
+  delete cloned.attribution_score;
+  return cloned;
 }
 
 function makeNodeId(prefix: string): string {
@@ -536,7 +557,7 @@ export const useGraphStore = create<GraphState>()(
 
   workspaceId: 'ws_01',
   activeBranch: 'main',
-  activeSnapshotId: 'snap_004',
+  activeSnapshotId: null,
   isDirty: false,
   snapshots: [],
   totalSnapshotsCount: 0,
@@ -660,7 +681,9 @@ export const useGraphStore = create<GraphState>()(
   },
 
   undoGraph: () => {
-    useGraphStore.temporal.getState().undo();
+    const history = useGraphStore.temporal.getState();
+    if (history.pastStates.length === 0) return;
+    history.undo();
     set((state) => ({
       totalTokens: calculateTokens(state.nodes),
       isDirty: true,
@@ -668,7 +691,9 @@ export const useGraphStore = create<GraphState>()(
   },
 
   redoGraph: () => {
-    useGraphStore.temporal.getState().redo();
+    const history = useGraphStore.temporal.getState();
+    if (history.futureStates.length === 0) return;
+    history.redo();
     set((state) => ({
       totalTokens: calculateTokens(state.nodes),
       isDirty: true,
@@ -828,8 +853,9 @@ export const useGraphStore = create<GraphState>()(
       compileResult: null,
       totalTokens: calculateTokens(INITIAL_NODES),
       activeBranch: 'main',
-      activeSnapshotId: 'snap_004',
+      activeSnapshotId: null,
       isDirty: false,
+      ledgerError: null,
       snapshotDiff: null,
       streamingNodeIds: {},
       attributingNodeId: null,
@@ -844,6 +870,8 @@ export const useGraphStore = create<GraphState>()(
       evalComparison: null,
       evalGateResult: null,
       evalError: null,
+      evalValidation: null,
+      evalSuiteStats: null,
     });
   },
 
@@ -939,7 +967,7 @@ export const useGraphStore = create<GraphState>()(
           y: sourceNode.position.y + 280,
         },
         data: {
-          ...sourceNode.data,
+          ...cloneForkData(sourceNode.data),
           title: `${origTitle} (Branch B)`,
           output: sourceNode.data?.output ? `${String(sourceNode.data.output)}` : '',
           is_streaming: false,
@@ -951,7 +979,7 @@ export const useGraphStore = create<GraphState>()(
         ...e,
         id: makeNodeId('e_fork'),
         target: forkId,
-        data: { ...(e.data ?? {}), branch: 'b' },
+        data: { ...cloneForkEdgeData(e.data), branch: 'b' },
       }));
 
       const diffNode: Node = {
@@ -1014,7 +1042,7 @@ export const useGraphStore = create<GraphState>()(
         y: sourceNode.position.y + 230,
       },
       data: {
-        ...sourceNode.data,
+        ...cloneForkData(sourceNode.data),
         title: `${baseTitle} (Fork)`,
       },
     };
@@ -1024,6 +1052,7 @@ export const useGraphStore = create<GraphState>()(
       ...e,
       id: makeNodeId('e_fork'),
       source: cloneId,
+      data: cloneForkEdgeData(e.data),
     }));
 
     set((state) => {
