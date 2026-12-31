@@ -14,7 +14,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8000 \
     LOOM_DB_PATH=/app/backend/data/loom_ledger.db \
-    LOOM_ALLOWED_ORIGINS=""
+    LOOM_ALLOWED_ORIGINS="" \
+    LOOM_RATE_LIMIT_PER_MIN=60
 
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt

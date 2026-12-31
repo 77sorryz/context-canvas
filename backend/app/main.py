@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import os
 import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from typing import Any, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional
 
 import httpx
 from pathlib import Path
@@ -224,6 +225,22 @@ async def _ensure_ollama_client(target_app: FastAPI) -> httpx.AsyncClient:
     return client
 
 
+def _ensure_cloud_client(target_app: FastAPI) -> httpx.AsyncClient:
+    client = getattr(target_app.state, "cloud_client", None)
+    if client is None:
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(
+                connect=5.0,
+                read=get_ollama_read_timeout(),
+                write=10.0,
+                pool=5.0,
+            ),
+        )
+        target_app.state.cloud_client = client
+        target_app.state._owns_cloud_client = True
+    return client
+
+
 def _ensure_radix_cache(target_app: FastAPI) -> RadixKVCache:
     cache = getattr(target_app.state, "radix_cache", None)
     if cache is None:
@@ -232,10 +249,47 @@ def _ensure_radix_cache(target_app: FastAPI) -> RadixKVCache:
     return cache
 
 
+_RATE_LIMIT_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
+
+
+def _enforce_rate_limit(request: Request) -> None:
+    """Optional sliding-window per-IP limit controlled by LOOM_RATE_LIMIT_PER_MIN (0 = disabled)."""
+    raw_limit = os.getenv("LOOM_RATE_LIMIT_PER_MIN", "0").strip()
+    try:
+        limit = int(raw_limit)
+    except ValueError:
+        limit = 0
+    if limit <= 0:
+        return
+    now = time.monotonic()
+    client_ip = request.client.host if request.client else "unknown"
+    bucket = _RATE_LIMIT_BUCKETS[client_ip]
+    cutoff = now - 60.0
+    while bucket and bucket[0] < cutoff:
+        bucket.popleft()
+    if len(bucket) >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded ({limit} requests/minute). Please retry shortly.",
+        )
+    bucket.append(now)
+
+
+def _safe_float(raw: Any, default: float, min_val: float, max_val: float) -> float:
+    if raw is None:
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(min_val, min(max_val, val))
+
+
 @asynccontextmanager
 async def lifespan(target_app: FastAPI):
     await _ensure_ledger(target_app)
     await _ensure_ollama_client(target_app)
+    _ensure_cloud_client(target_app)
     _ensure_radix_cache(target_app)
     try:
         yield
@@ -248,6 +302,14 @@ async def lifespan(target_app: FastAPI):
                 delattr(target_app.state, "ollama_client")
             if hasattr(target_app.state, "_owns_ollama_client"):
                 delattr(target_app.state, "_owns_ollama_client")
+        if getattr(target_app.state, "_owns_cloud_client", False):
+            c_client = getattr(target_app.state, "cloud_client", None)
+            if c_client is not None:
+                await c_client.aclose()
+            if hasattr(target_app.state, "cloud_client"):
+                delattr(target_app.state, "cloud_client")
+            if hasattr(target_app.state, "_owns_cloud_client"):
+                delattr(target_app.state, "_owns_cloud_client")
 
 
 async def get_ledger(request: Request) -> SQLiteLedger:
@@ -256,6 +318,10 @@ async def get_ledger(request: Request) -> SQLiteLedger:
 
 async def get_ollama_client(request: Request) -> httpx.AsyncClient:
     return await _ensure_ollama_client(request.app)
+
+
+async def get_cloud_client(request: Request) -> httpx.AsyncClient:
+    return _ensure_cloud_client(request.app)
 
 
 async def get_radix_cache(request: Request) -> RadixKVCache:
@@ -377,7 +443,10 @@ async def create_snapshot(
     request: SnapshotCreateRequest,
     ledger: SQLiteLedger = Depends(get_ledger),
 ) -> GraphSnapshot:
-    return await ledger.save_snapshot(request)
+    try:
+        return await ledger.save_snapshot(request)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
 
 
 @app.get("/api/snapshots/timeline", response_model=SnapshotTimelineResponse)
@@ -433,9 +502,10 @@ async def diff_snapshots(
 @app.get("/api/snapshots/{snapshot_id}", response_model=GraphSnapshot)
 async def get_snapshot(
     snapshot_id: str,
+    workspace_id: Optional[str] = Query(default=None),
     ledger: SQLiteLedger = Depends(get_ledger),
 ) -> GraphSnapshot:
-    snapshot = await ledger.get_snapshot(snapshot_id)
+    snapshot = await ledger.get_snapshot(snapshot_id, workspace_id=workspace_id)
     if snapshot is None:
         raise HTTPException(status_code=404, detail=f"Snapshot '{snapshot_id}' not found")
     return snapshot
@@ -456,9 +526,10 @@ async def fork_snapshot(
 @app.delete("/api/snapshots/{snapshot_id}")
 async def delete_snapshot(
     snapshot_id: str,
+    workspace_id: Optional[str] = Query(default=None),
     ledger: SQLiteLedger = Depends(get_ledger),
 ) -> Dict[str, Any]:
-    deleted = await ledger.delete_snapshot(snapshot_id)
+    deleted = await ledger.delete_snapshot(snapshot_id, workspace_id=workspace_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Snapshot '{snapshot_id}' not found")
     return {"deleted": True, "snapshot_id": snapshot_id}
@@ -563,7 +634,9 @@ def _resolve_target_runner(
 @app.post("/api/inference/stream")
 async def stream_inference(
     request: InferenceStreamRequest,
+    http_request: Request,
     ollama_client: httpx.AsyncClient = Depends(get_ollama_client),
+    cloud_client: httpx.AsyncClient = Depends(get_cloud_client),
     radix_cache: RadixKVCache = Depends(get_radix_cache),
 ) -> StreamingResponse:
     """
@@ -571,6 +644,7 @@ async def stream_inference(
     automatically falling back to deterministic context-grounded heuristic streaming
     when Ollama is unreachable or fails (never returning 5xx).
     """
+    _enforce_rate_limit(http_request)
     if request.nodes:
         target_node = _resolve_target_runner(
             nodes=request.nodes,
@@ -603,16 +677,16 @@ async def stream_inference(
             if request.top_p is not None
             else (target_node.data.get("top_p") if target_node is not None else None)
         )
-        temperature = float(raw_temp) if raw_temp is not None else 0.2
-        top_p = float(raw_top_p) if raw_top_p is not None else 0.9
+        temperature = _safe_float(raw_temp, 0.2, 0.0, 2.0)
+        top_p = _safe_float(raw_top_p, 0.9, 0.0, 1.0)
         empty_reason = "Compiled prompt is empty (no active upstream inputs)"
     elif request.prompt is not None and request.prompt.strip():
         assembled_prompt = request.prompt
         total_context_tokens = estimate_token_count(assembled_prompt)
         resolved_target_id = request.target_id or "direct_prompt"
         model = str(request.model or "llama3.2:1b")
-        temperature = float(request.temperature) if request.temperature is not None else 0.2
-        top_p = float(request.top_p) if request.top_p is not None else 0.9
+        temperature = _safe_float(request.temperature, 0.2, 0.0, 2.0)
+        top_p = _safe_float(request.top_p, 0.9, 0.0, 1.0)
         empty_reason = None
     else:
         raise HTTPException(
@@ -634,6 +708,7 @@ async def stream_inference(
         top_logprobs=request.top_logprobs,
         branch_id=request.branch_id,
         parent_kv_cache_id=request.parent_kv_cache_id,
+        cloud_client=cloud_client,
     )
     return StreamingResponse(
         event_stream,
@@ -649,6 +724,7 @@ async def stream_inference(
 @app.post("/api/attribution", response_model=AttributionResponse)
 async def run_attribution(
     request: AttributionRequest,
+    http_request: Request,
     ollama_client: httpx.AsyncClient = Depends(get_ollama_client),
 ) -> AttributionResponse:
     """
@@ -656,6 +732,7 @@ async def run_attribution(
     upstream input nodes feeding a target `llm_runner` node, plus span-exact
     token-level attention scores.
     """
+    _enforce_rate_limit(http_request)
     target_node = _resolve_target_runner(
         nodes=request.nodes,
         edges=request.edges,
@@ -676,8 +753,8 @@ async def run_attribution(
         if request.top_p is not None
         else target_node.data.get("top_p")
     )
-    temperature = float(raw_temp) if raw_temp is not None else 0.2
-    top_p = float(raw_top_p) if raw_top_p is not None else 0.9
+    temperature = _safe_float(raw_temp, 0.2, 0.0, 2.0)
+    top_p = _safe_float(raw_top_p, 0.9, 0.0, 1.0)
 
     return await compute_leave_one_out_attribution(
         nodes=request.nodes,
@@ -708,8 +785,14 @@ async def create_eval_suite(
     request: EvalSuiteCreateRequest,
     ledger: SQLiteLedger = Depends(get_ledger),
 ) -> EvalSuite:
+    validation = validate_eval_suite(name=request.name, cases=request.cases)
+    if not validation.valid:
+        errors = "; ".join(i.message for i in validation.issues if i.severity == "error")
+        raise HTTPException(status_code=400, detail=f"Invalid eval suite: {errors}")
     try:
         return await ledger.create_eval_suite(request)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -717,9 +800,10 @@ async def create_eval_suite(
 @app.get("/api/evals/suites/{suite_id}", response_model=EvalSuite)
 async def get_eval_suite(
     suite_id: str,
+    workspace_id: Optional[str] = Query(default=None),
     ledger: SQLiteLedger = Depends(get_ledger),
 ) -> EvalSuite:
-    suite = await ledger.get_eval_suite(suite_id)
+    suite = await ledger.get_eval_suite(suite_id, workspace_id=workspace_id)
     if suite is None:
         raise HTTPException(status_code=404, detail=f"Eval suite '{suite_id}' not found")
     return suite
@@ -729,10 +813,22 @@ async def get_eval_suite(
 async def update_eval_suite(
     suite_id: str,
     request: EvalSuiteUpdateRequest,
+    workspace_id: Optional[str] = Query(default=None),
     ledger: SQLiteLedger = Depends(get_ledger),
 ) -> EvalSuite:
+    if request.cases is not None or request.name is not None:
+        existing = await ledger.get_eval_suite(suite_id, workspace_id=workspace_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"Eval suite '{suite_id}' not found")
+        validation = validate_eval_suite(
+            name=existing.name if request.name is None else request.name,
+            cases=existing.cases if request.cases is None else request.cases,
+        )
+        if not validation.valid:
+            errors = "; ".join(i.message for i in validation.issues if i.severity == "error")
+            raise HTTPException(status_code=400, detail=f"Invalid eval suite: {errors}")
     try:
-        updated = await ledger.update_eval_suite(suite_id, request)
+        updated = await ledger.update_eval_suite(suite_id, request, workspace_id=workspace_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if updated is None:
@@ -743,9 +839,10 @@ async def update_eval_suite(
 @app.delete("/api/evals/suites/{suite_id}")
 async def delete_eval_suite(
     suite_id: str,
+    workspace_id: Optional[str] = Query(default=None),
     ledger: SQLiteLedger = Depends(get_ledger),
 ) -> Dict[str, Any]:
-    deleted = await ledger.delete_eval_suite(suite_id)
+    deleted = await ledger.delete_eval_suite(suite_id, workspace_id=workspace_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Eval suite '{suite_id}' not found")
     return {"deleted": True, "suite_id": suite_id}
@@ -845,10 +942,12 @@ async def _resolve_eval_target_graph(
 @app.post("/api/evals/run", response_model=EvalRun)
 async def execute_eval_suite(
     request: EvalRunRequest,
+    http_request: Request,
     ledger: SQLiteLedger = Depends(get_ledger),
     ollama_client: httpx.AsyncClient = Depends(get_ollama_client),
 ) -> EvalRun:
-    suite = await ledger.get_eval_suite(request.suite_id)
+    _enforce_rate_limit(http_request)
+    suite = await ledger.get_eval_suite(request.suite_id, workspace_id=request.workspace_id)
     if suite is None:
         raise HTTPException(status_code=404, detail=f"Eval suite '{request.suite_id}' not found")
     if not request.targets:
@@ -893,9 +992,10 @@ async def list_eval_runs(
 @app.get("/api/evals/runs/{run_id}", response_model=EvalRun)
 async def get_eval_run(
     run_id: str,
+    workspace_id: Optional[str] = Query(default=None),
     ledger: SQLiteLedger = Depends(get_ledger),
 ) -> EvalRun:
-    run = await ledger.get_eval_run(run_id)
+    run = await ledger.get_eval_run(run_id, workspace_id=workspace_id)
     if run is None:
         raise HTTPException(status_code=404, detail=f"Eval run '{run_id}' not found")
     return run
@@ -904,9 +1004,10 @@ async def get_eval_run(
 @app.delete("/api/evals/runs/{run_id}")
 async def delete_eval_run(
     run_id: str,
+    workspace_id: Optional[str] = Query(default=None),
     ledger: SQLiteLedger = Depends(get_ledger),
 ) -> Dict[str, Any]:
-    deleted = await ledger.delete_eval_run(run_id)
+    deleted = await ledger.delete_eval_run(run_id, workspace_id=workspace_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Eval run '{run_id}' not found")
     return {"deleted": True, "run_id": run_id}

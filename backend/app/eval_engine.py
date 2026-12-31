@@ -40,6 +40,17 @@ from app.schemas import (
 
 _FENCED_JSON_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n```\s*$", re.DOTALL | re.IGNORECASE)
 _SCORE_EPSILON = 0.01
+_MAX_REGEX_LENGTH = 256
+# Reject obvious nested-quantifier ReDoS patterns such as `(a+)+`, `(.*)*`, `(\w+){2,}`
+_NESTED_QUANTIFIER_RE = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d+,)")
+
+
+def _check_safe_regex(pattern: str) -> Optional[str]:
+    if len(pattern) > _MAX_REGEX_LENGTH:
+        return f"Regex pattern exceeds maximum length of {_MAX_REGEX_LENGTH} characters."
+    if _NESTED_QUANTIFIER_RE.search(pattern):
+        return "Regex pattern rejected due to nested quantifiers (potential ReDoS)."
+    return None
 
 
 def _utc_now_iso() -> str:
@@ -249,6 +260,19 @@ def evaluate_assertion(
                 actual="no match",
                 expected="",
                 message="Regex pattern is empty.",
+                weight=assertion.weight,
+            )
+        safety_error = _check_safe_regex(val)
+        if safety_error is not None:
+            return EvalAssertionResult(
+                assertion_id=assertion.id,
+                type=a_type,
+                label=label,
+                passed=False,
+                score=0.0,
+                actual="unsafe regex",
+                expected=val[:80],
+                message=safety_error,
                 weight=assertion.weight,
             )
         flags = 0 if assertion.case_sensitive else re.IGNORECASE
@@ -914,17 +938,28 @@ def validate_eval_suite(
                         )
                     )
                 else:
-                    try:
-                        re.compile(pattern)
-                    except re.error as exc:
+                    safety_error = _check_safe_regex(pattern)
+                    if safety_error is not None:
                         issues.append(
                             EvalValidationIssue(
                                 severity="error",
                                 case_id=tc.id,
                                 assertion_id=a.id,
-                                message=f"Invalid regex '{pattern}': {exc}",
+                                message=safety_error,
                             )
                         )
+                    else:
+                        try:
+                            re.compile(pattern)
+                        except re.error as exc:
+                            issues.append(
+                                EvalValidationIssue(
+                                    severity="error",
+                                    case_id=tc.id,
+                                    assertion_id=a.id,
+                                    message=f"Invalid regex '{pattern}': {exc}",
+                                )
+                            )
             elif a.type in ("max_tokens", "min_tokens"):
                 parsed = _parse_int_threshold(a.value)
                 if parsed is None or parsed < 0:

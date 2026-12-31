@@ -157,3 +157,116 @@ async def test_attribution_and_eval_preserve_cloud_inference_mode(monkeypatch):
         )
         assert eval_res.inference_mode == "gemini"
         assert eval_res.target_summaries[0].inference_mode == "gemini"
+
+
+def test_workspace_isolation_cascade_delete_and_safe_regex(tmp_path, monkeypatch):
+    from app.eval_engine import evaluate_assertion
+    from app.schemas import EvalAssertion
+
+    monkeypatch.setenv("LOOM_DB_PATH", str(tmp_path / "isolation.db"))
+    monkeypatch.setenv("LOOM_RATE_LIMIT_PER_MIN", "0")
+    for attr in ("ledger", "ollama_client", "_owns_ollama_client", "cloud_client", "_owns_cloud_client", "radix_cache"):
+        if hasattr(app.state, attr):
+            delattr(app.state, attr)
+
+    # ReDoS pattern rejected cleanly
+    bad_assertion = EvalAssertion(
+        id="a_redos",
+        type="regex",
+        label="Unsafe",
+        value=r"(a+)+$",
+        weight=1.0,
+    )
+    res_assert = evaluate_assertion(bad_assertion, "a" * 30 + "!", 10)
+    assert res_assert.passed is False
+    assert res_assert.actual == "unsafe regex"
+
+    sample = build_sample_graph().model_dump()
+    with TestClient(app) as client:
+        # Cross-workspace snapshot overwrite rejected with 403
+        created = client.post(
+            "/api/snapshots",
+            json={
+                "workspace_id": "ws_alpha",
+                "snapshot_id": "snap_shared_id",
+                "branch_name": "main",
+                "nodes": sample["nodes"],
+                "edges": sample["edges"],
+            },
+        )
+        assert created.status_code == 200
+
+        blocked = client.post(
+            "/api/snapshots",
+            json={
+                "workspace_id": "ws_beta",
+                "snapshot_id": "snap_shared_id",
+                "branch_name": "main",
+                "nodes": sample["nodes"],
+                "edges": sample["edges"],
+            },
+        )
+        assert blocked.status_code == 403
+        assert client.get("/api/snapshots/snap_shared_id", params={"workspace_id": "ws_beta"}).status_code == 404
+        assert client.get("/api/snapshots/snap_shared_id", params={"workspace_id": "ws_alpha"}).status_code == 200
+
+        # Invalid suite rejected at create time
+        bad_suite = client.post(
+            "/api/evals/suites",
+            json={
+                "workspace_id": "ws_alpha",
+                "name": "Bad Suite",
+                "cases": [
+                    {
+                        "id": "c1",
+                        "name": "Bad Regex",
+                        "assertions": [{"id": "a1", "type": "regex", "label": "ReDoS", "value": "(a+)+$"}],
+                    }
+                ],
+            },
+        )
+        assert bad_suite.status_code == 400
+
+        # Deleting a valid suite cascades to its eval runs
+        good_suite = client.post(
+            "/api/evals/suites",
+            json={
+                "workspace_id": "ws_alpha",
+                "suite_id": "suite_cascade_1",
+                "name": "Cascade Suite",
+                "cases": [
+                    {
+                        "id": "c1",
+                        "name": "Check",
+                        "assertions": [{"id": "a1", "type": "contains", "label": "Has 6", "value": "6"}],
+                    }
+                ],
+            },
+        )
+        assert good_suite.status_code == 200
+        run_res = client.post(
+            "/api/evals/run",
+            json={
+                "workspace_id": "ws_alpha",
+                "suite_id": "suite_cascade_1",
+                "targets": [{"id": "live", "kind": "live_canvas", "label": "Live"}],
+                "live_nodes": sample["nodes"],
+                "live_edges": sample["edges"],
+            },
+        )
+        assert run_res.status_code == 200
+        run_id = run_res.json()["run_id"]
+        assert client.delete("/api/evals/suites/suite_cascade_1", params={"workspace_id": "ws_alpha"}).status_code == 200
+        assert client.get(f"/api/evals/runs/{run_id}").status_code == 404
+
+        # Optional per-IP rate limiting returns 429
+        from app.main import _RATE_LIMIT_BUCKETS
+        _RATE_LIMIT_BUCKETS.clear()
+        monkeypatch.setenv("LOOM_RATE_LIMIT_PER_MIN", "1")
+        monkeypatch.setenv("LOOM_MOCK_TOKEN_DELAY_MS", "0")
+        r_ok = client.post("/api/inference/stream", json={"prompt": "hi"})
+        assert r_ok.status_code == 200
+        r_429 = client.post("/api/inference/stream", json={"prompt": "hi again"})
+        assert r_429.status_code == 429
+        _RATE_LIMIT_BUCKETS.clear()
+

@@ -364,11 +364,14 @@ async def _generate_cloud_completion(
     temperature: float,
     top_p: float,
     num_predict: Optional[int] = None,
+    cloud_client: Optional[httpx.AsyncClient] = None,
 ) -> Tuple[Optional[str], Optional[str]]:
     """Non-streaming completion via Gemini or Groq REST API. Returns (text, error_reason)."""
     timeout = httpx.Timeout(connect=5.0, read=get_ollama_read_timeout(), write=10.0, pool=5.0)
+    owns_client = cloud_client is None
+    client = cloud_client or httpx.AsyncClient(timeout=timeout)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        if True:
             if provider == "gemini":
                 if not _is_valid_gemini_model(cloud_model):
                     return None, f"Invalid Gemini model identifier: '{cloud_model[:64]}'"
@@ -419,6 +422,9 @@ async def _generate_cloud_completion(
         return None, f"{provider.title()} API transport error: {exc}"
     except Exception as exc:
         return None, f"{provider.title()} API error: {exc}"
+    finally:
+        if owns_client:
+            await client.aclose()
     return None, f"Unsupported cloud provider: {provider}"
 
 
@@ -428,14 +434,17 @@ async def _stream_cloud_tokens(
     prompt: str,
     temperature: float,
     top_p: float,
+    cloud_client: Optional[httpx.AsyncClient] = None,
 ) -> AsyncIterator[Tuple[str, Optional[str]]]:
     """
     Yields `(token_text, error_reason)` tuples from Gemini or Groq SSE stream.
     If an error occurs, yields `("", error_reason)` and exits cleanly.
     """
     timeout = httpx.Timeout(connect=5.0, read=get_ollama_read_timeout(), write=10.0, pool=5.0)
+    owns_client = cloud_client is None
+    client = cloud_client or httpx.AsyncClient(timeout=timeout)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        if True:
             if provider == "gemini":
                 if not _is_valid_gemini_model(cloud_model):
                     yield "", f"Invalid Gemini model identifier: '{cloud_model[:64]}'"
@@ -514,6 +523,9 @@ async def _stream_cloud_tokens(
         yield "", f"{provider.title()} API transport error: {exc}"
     except Exception as exc:
         yield "", f"{provider.title()} API error: {exc}"
+    finally:
+        if owns_client:
+            await client.aclose()
 
 
 def format_sse_event(event: str, data: Dict[str, Any]) -> str:
@@ -813,6 +825,7 @@ async def generate_completion(
     temperature: float = 0.2,
     top_p: float = 0.9,
     num_predict: Optional[int] = None,
+    cloud_client: Optional[httpx.AsyncClient] = None,
 ) -> Tuple[str, InferenceMode, Optional[str], LLMMetrics]:
     """
     Non-streaming completion helper used by /api/attribution.
@@ -842,6 +855,7 @@ async def generate_completion(
             temperature=temperature,
             top_p=top_p,
             num_predict=num_predict,
+            cloud_client=cloud_client,
         )
         if cloud_text:
             toks = _tokenize_for_streaming(cloud_text)
@@ -957,6 +971,7 @@ async def generate_completion(
                 temperature=temperature,
                 top_p=top_p,
                 num_predict=num_predict,
+                cloud_client=cloud_client,
             )
             if cloud_text:
                 toks = _tokenize_for_streaming(cloud_text)
@@ -1022,6 +1037,7 @@ async def stream_inference_events(
     top_logprobs: int = 3,
     branch_id: str = "main",
     parent_kv_cache_id: Optional[str] = None,
+    cloud_client: Optional[httpx.AsyncClient] = None,
 ) -> AsyncIterator[str]:
     """
     Async SSE event generator yielding `start`, `token`, and `done` events.
@@ -1144,6 +1160,7 @@ async def stream_inference_events(
             prompt=assembled_prompt,
             temperature=temperature,
             top_p=top_p,
+            cloud_client=cloud_client,
         ):
             yield tok, err
 
