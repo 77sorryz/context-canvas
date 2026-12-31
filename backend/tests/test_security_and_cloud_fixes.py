@@ -47,12 +47,79 @@ def test_gemini_model_validation_blocks_path_injection(monkeypatch):
         assert inference._resolve_cloud_provider(bad, explicit_only=True) is None
 
 
-def test_groq_backend_reports_synthetic_logprobs_honestly(monkeypatch):
+def test_groq_backend_reports_logprobs_capability_accurately(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
     statuses = {b.id: b for b in inference.get_cloud_backends_status()}
     assert statuses["groq"].available is True
-    assert statuses["groq"].supports_logprobs is False
+    assert statuses["groq"].supports_logprobs is True
     assert "synthetic" in statuses["groq"].details.lower()
+
+
+@pytest.mark.anyio
+async def test_groq_stream_parses_native_logprobs_and_retries_without_on_400(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+    seen_payloads = []
+
+    async def groq_native_handler(request: httpx.Request) -> httpx.Response:
+        seen_payloads.append(json.loads(request.content.decode("utf-8")))
+        sse = (
+            'data: {"choices":[{"delta":{"content":"Yes"},"logprobs":{"content":[{"token":"Yes","logprob":-0.05,"top_logprobs":[{"token":"No","logprob":-3.0}]}]}}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, text=sse)
+
+    sink = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(groq_native_handler)) as client:
+        chunks = [
+            item
+            async for item in inference._stream_cloud_tokens(
+                provider="groq",
+                cloud_model="llama-3.3-70b-versatile",
+                prompt="ok?",
+                temperature=0.1,
+                top_p=0.9,
+                cloud_client=client,
+                logprobs=True,
+                top_logprobs=2,
+                logprob_sink=sink,
+            )
+        ]
+    assert seen_payloads[0]["logprobs"] is True
+    assert chunks == [("Yes", None)]
+    assert sink[0] is not None
+    assert sink[0]["logprobs_source"] == "native"
+    assert sink[0]["top_alternatives"][0]["token"] == "No"
+
+    # Retry without logprobs on HTTP 400
+    retry_payloads = []
+
+    async def groq_400_then_ok(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        retry_payloads.append(body)
+        if body.get("logprobs"):
+            return httpx.Response(400, text='{"error":"logprobs unsupported"}')
+        return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n')
+
+    sink2 = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(groq_400_then_ok)) as client:
+        chunks2 = [
+            item
+            async for item in inference._stream_cloud_tokens(
+                provider="groq",
+                cloud_model="llama-3.3-70b-versatile",
+                prompt="ok?",
+                temperature=0.1,
+                top_p=0.9,
+                cloud_client=client,
+                logprobs=True,
+                top_logprobs=2,
+                logprob_sink=sink2,
+            )
+        ]
+    assert len(retry_payloads) == 2
+    assert "logprobs" not in retry_payloads[1]
+    assert chunks2 == [("OK", None)]
+    assert sink2 == [None]
 
 
 def test_radix_cache_isolates_different_models():

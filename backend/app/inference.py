@@ -135,6 +135,7 @@ def _synthesize_token_logprob(
         "prob": round(prob, 4),
         "top_alternatives": alternatives,
         "is_hallucination_risk": prob < HALLUCINATION_PROB_THRESHOLD,
+        "logprobs_source": "synthetic",
     }
 
 
@@ -175,9 +176,48 @@ def _extract_ollama_token_logprob(
             "prob": round(prob, 4),
             "top_alternatives": alts,
             "is_hallucination_risk": prob < HALLUCINATION_PROB_THRESHOLD,
+            "logprobs_source": "native",
         }
 
     return _synthesize_token_logprob(token_text, grounded_words, index=index, top_k=top_k)
+
+
+def _parse_openai_choice_logprob(
+    choice_obj: Dict[str, Any],
+    top_k: int = 3,
+) -> Optional[Dict[str, Any]]:
+    """Extract OpenAI/Groq-format `choices[0].logprobs.content[0]` when present."""
+    lp_container = choice_obj.get("logprobs")
+    if not isinstance(lp_container, dict):
+        return None
+    content_items = lp_container.get("content")
+    if not isinstance(content_items, list) or not content_items or not isinstance(content_items[0], dict):
+        return None
+    entry = content_items[0]
+    if not isinstance(entry.get("logprob"), (int, float)):
+        return None
+    raw_lp = float(entry["logprob"])
+    prob = _clamp_prob(math.exp(raw_lp))
+    alts: List[Dict[str, Any]] = []
+    raw_top = entry.get("top_logprobs")
+    if isinstance(raw_top, list) and top_k > 0:
+        for item in raw_top[:top_k]:
+            if isinstance(item, dict) and isinstance(item.get("logprob"), (int, float)):
+                alp = float(item["logprob"])
+                alts.append(
+                    {
+                        "token": str(item.get("token", "")),
+                        "logprob": round(alp, 4),
+                        "prob": round(_clamp_prob(math.exp(alp)), 4),
+                    }
+                )
+    return {
+        "logprob": round(raw_lp, 4),
+        "prob": round(prob, 4),
+        "top_alternatives": alts,
+        "is_hallucination_risk": prob < HALLUCINATION_PROB_THRESHOLD,
+        "logprobs_source": "native",
+    }
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 OLLAMA_CONNECT_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_CONNECT_TIMEOUT_SECONDS", "1.5"))
@@ -308,11 +348,11 @@ def get_cloud_backends_status() -> List[InferenceBackendInfo]:
             id="groq",
             name="Groq Cloud API (OpenAI-Compatible)",
             available=groq_ready,
-            supports_logprobs=False,
+            supports_logprobs=True,
             supports_attention_weights=False,
             supports_kv_cache_fork=False,
             details=(
-                f"Ready with default model {get_default_groq_model()} (token logprobs currently synthetic)."
+                f"Ready with default model {get_default_groq_model()} (requests native logprobs; falls back to synthetic if unsupported)."
                 if groq_ready
                 else "Set GROQ_API_KEY to enable live hosted Groq responses."
             ),
@@ -435,6 +475,9 @@ async def _stream_cloud_tokens(
     temperature: float,
     top_p: float,
     cloud_client: Optional[httpx.AsyncClient] = None,
+    logprobs: bool = False,
+    top_logprobs: int = 3,
+    logprob_sink: Optional[List[Optional[Dict[str, Any]]]] = None,
 ) -> AsyncIterator[Tuple[str, Optional[str]]]:
     """
     Yields `(token_text, error_reason)` tuples from Gemini or Groq SSE stream.
@@ -483,39 +526,61 @@ async def _stream_cloud_tokens(
             if provider == "groq":
                 api_key = get_groq_api_key()
                 url = "https://api.groq.com/openai/v1/chat/completions"
-                payload_groq = {
+                payload_groq: Dict[str, Any] = {
                     "model": cloud_model,
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": temperature,
                     "top_p": top_p,
                     "stream": True,
                 }
-                async with client.stream(
-                    "POST",
-                    url,
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    json=payload_groq,
-                ) as resp:
-                    if resp.status_code != 200:
-                        raw = (await resp.aread()).decode("utf-8", errors="replace").strip()[:160]
-                        yield "", f"Groq HTTP {resp.status_code}: {raw}"
+                if logprobs:
+                    payload_groq["logprobs"] = True
+                    if top_logprobs > 0:
+                        payload_groq["top_logprobs"] = min(top_logprobs, 5)
+                attempt_payloads = [payload_groq]
+                if logprobs:
+                    fallback_payload = {
+                        k: v for k, v in payload_groq.items() if k not in ("logprobs", "top_logprobs")
+                    }
+                    attempt_payloads.append(fallback_payload)
+
+                for attempt_idx, attempt in enumerate(attempt_payloads):
+                    async with client.stream(
+                        "POST",
+                        url,
+                        headers={"Authorization": f"Bearer {api_key}"},
+                        json=attempt,
+                    ) as resp:
+                        if resp.status_code == 400 and attempt_idx == 0 and len(attempt_payloads) > 1:
+                            # Model may not support native logprobs; retry cleanly without them.
+                            await resp.aread()
+                            continue
+                        if resp.status_code != 200:
+                            raw = (await resp.aread()).decode("utf-8", errors="replace").strip()[:160]
+                            yield "", f"Groq HTTP {resp.status_code}: {raw}"
+                            return
+                        async for line in resp.aiter_lines():
+                            stripped = line.strip()
+                            if not stripped.startswith("data:"):
+                                continue
+                            raw_json = stripped[5:].strip()
+                            if not raw_json or raw_json == "[DONE]":
+                                continue
+                            try:
+                                obj = json.loads(raw_json)
+                            except json.JSONDecodeError:
+                                continue
+                            choices = obj.get("choices") or []
+                            first_choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+                            delta = first_choice.get("delta", {}) if isinstance(first_choice.get("delta"), dict) else {}
+                            content = delta.get("content")
+                            if content:
+                                if logprob_sink is not None:
+                                    logprob_sink.append(
+                                        _parse_openai_choice_logprob(first_choice, top_k=top_logprobs)
+                                    )
+                                yield str(content), None
                         return
-                    async for line in resp.aiter_lines():
-                        stripped = line.strip()
-                        if not stripped.startswith("data:"):
-                            continue
-                        raw_json = stripped[5:].strip()
-                        if not raw_json or raw_json == "[DONE]":
-                            continue
-                        try:
-                            obj = json.loads(raw_json)
-                        except json.JSONDecodeError:
-                            continue
-                        choices = obj.get("choices") or []
-                        delta = choices[0].get("delta", {}) if choices else {}
-                        content = delta.get("content")
-                        if content:
-                            yield str(content), None
                 return
     except httpx.TimeoutException:
         yield "", f"{provider.title()} API stream timeout"
@@ -1150,18 +1215,26 @@ async def stream_inference_events(
         )
         return
 
+    cloud_logprob_sink: List[Optional[Dict[str, Any]]] = []
+
     async def _run_cloud_stream(
         provider: InferenceMode,
         cloud_model: str,
     ) -> AsyncIterator[Tuple[Optional[str], Optional[str]]]:
-        async for tok, err in _stream_cloud_tokens(
-            provider=provider,
-            cloud_model=cloud_model,
-            prompt=assembled_prompt,
-            temperature=temperature,
-            top_p=top_p,
-            cloud_client=cloud_client,
-        ):
+        cloud_logprob_sink.clear()
+        kwargs: Dict[str, Any] = {
+            "provider": provider,
+            "cloud_model": cloud_model,
+            "prompt": assembled_prompt,
+            "temperature": temperature,
+            "top_p": top_p,
+            "cloud_client": cloud_client,
+        }
+        if provider == "groq" and logprobs:
+            kwargs["logprobs"] = True
+            kwargs["top_logprobs"] = top_logprobs
+            kwargs["logprob_sink"] = cloud_logprob_sink
+        async for tok, err in _stream_cloud_tokens(**kwargs):
             yield tok, err
 
     start_emitted = False
@@ -1196,7 +1269,10 @@ async def stream_inference_events(
                     first_token_ts = time.perf_counter()
                 elapsed_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
                 emitted_tokens.append(tok)
-                lp_info = _synthesize_token_logprob(tok, grounded_words, token_index, top_k=top_logprobs)
+                native_lp = cloud_logprob_sink.pop(0) if cloud_logprob_sink else None
+                lp_info = native_lp or _synthesize_token_logprob(
+                    tok, grounded_words, token_index, top_k=top_logprobs
+                )
                 yield format_sse_event("token", _build_token_event(tok, elapsed_ms, cloud_provider, lp_info))
                 token_index += 1
         if emitted_tokens and cloud_err is None:
@@ -1449,7 +1525,10 @@ async def stream_inference_events(
                         first_token_ts = time.perf_counter()
                     elapsed_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
                     emitted_tokens.append(tok)
-                    lp_info = _synthesize_token_logprob(tok, grounded_words, token_index, top_k=top_logprobs)
+                    native_lp = cloud_logprob_sink.pop(0) if cloud_logprob_sink else None
+                    lp_info = native_lp or _synthesize_token_logprob(
+                        tok, grounded_words, token_index, top_k=top_logprobs
+                    )
                     yield format_sse_event("token", _build_token_event(tok, elapsed_ms, cloud_provider, lp_info))
                     token_index += 1
             if emitted_tokens and cloud_err is None:
