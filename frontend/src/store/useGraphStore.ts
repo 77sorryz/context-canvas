@@ -40,6 +40,7 @@ import type {
   SnapshotDiffResponse,
   SnapshotSummary,
   SnapshotTimelineResponse,
+  StreamTokenEvent,
   TimelineEntry,
   TokenLogprobItem,
 } from '../types/graph';
@@ -1457,6 +1458,55 @@ export const useGraphStore = create<GraphState>()(
       typeof targetNode.data?.kv_cache_id === 'string' ? targetNode.data.kv_cache_id : null;
 
     let completedViaDone = false;
+    let pending: StreamTokenEvent[] = [];
+    let frame: number | undefined;
+
+    // Drain synchronously on stop, done or early EOF, even in a background tab.
+    const flushTokens = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+      if (!pending.length || streamControllers.get(nodeId) !== controller) return;
+      const batch = pending;
+      pending = [];
+      const mode = batch[batch.length - 1].inference_mode;
+      const added: TokenLogprobItem[] = [];
+      let risks = 0;
+      let cacheId: string | undefined;
+      let text = '';
+      for (const evt of batch) {
+        text += evt.token;
+        cacheId = evt.kv_cache_id ?? cacheId;
+        if (typeof evt.logprob !== 'number' || typeof evt.prob !== 'number') continue;
+        if (evt.is_hallucination_risk) risks++;
+        added.push({
+          token: evt.token,
+          index: evt.index,
+          logprob: evt.logprob,
+          prob: evt.prob,
+          top_alternatives: evt.top_alternatives ?? [],
+          is_hallucination_risk: Boolean(evt.is_hallucination_risk),
+        });
+      }
+      set((state) => ({
+        activeInferenceMode: mode,
+        nodes: state.nodes.map((n) => {
+          if (n.id !== nodeId) return n;
+          const previous = (n.data.token_logprobs as TokenLogprobItem[] | undefined) ?? [];
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              output: String(n.data.output ?? '') + text,
+              inference_mode: mode,
+              kv_cache_id: cacheId ?? n.data.kv_cache_id ?? null,
+              token_logprobs: added.length ? previous.concat(added) : previous,
+              hallucination_count: Number(n.data.hallucination_count ?? 0) + risks,
+            },
+          };
+        }),
+      }));
+    };
+    controller.signal.addEventListener('abort', flushTokens, { once: true });
     pauseTemporalForStream();
 
     try {
@@ -1502,43 +1552,19 @@ export const useGraphStore = create<GraphState>()(
             }));
           },
           onToken: (evt) => {
-            if (streamControllers.get(nodeId) !== controller) return;
-            set((state) => ({
-              activeInferenceMode: evt.inference_mode,
-              nodes: state.nodes.map((n) => {
-                if (n.id !== nodeId) return n;
-                const prevLogprobs = (n.data?.token_logprobs as TokenLogprobItem[] | undefined) ?? [];
-                const nextLogprobs =
-                  typeof evt.logprob === 'number' && typeof evt.prob === 'number'
-                    ? [
-                        ...prevLogprobs,
-                        {
-                          token: evt.token,
-                          index: evt.index,
-                          logprob: evt.logprob,
-                          prob: evt.prob,
-                          top_alternatives: evt.top_alternatives ?? [],
-                          is_hallucination_risk: Boolean(evt.is_hallucination_risk),
-                        },
-                      ]
-                    : prevLogprobs;
-                const nextHallucinations = nextLogprobs.filter((t) => t.is_hallucination_risk).length;
-                return {
-                  ...n,
-                  data: {
-                    ...n.data,
-                    output: `${String(n.data?.output ?? '')}${evt.token}`,
-                    inference_mode: evt.inference_mode,
-                    kv_cache_id: evt.kv_cache_id ?? n.data?.kv_cache_id ?? null,
-                    token_logprobs: nextLogprobs,
-                    hallucination_count: nextHallucinations,
-                  },
-                };
-              }),
-            }));
+            if (streamControllers.get(nodeId) !== controller || completedViaDone) return;
+            pending.push(evt);
+            if (frame === undefined) {
+              if (typeof requestAnimationFrame === 'undefined') {
+                flushTokens();
+              } else {
+                frame = requestAnimationFrame(flushTokens);
+              }
+            }
           },
           onDone: (evt) => {
             if (streamControllers.get(nodeId) !== controller) return;
+            flushTokens();
             completedViaDone = true;
             set((state) => {
               const nextStreaming = { ...state.streamingNodeIds };
@@ -1580,6 +1606,7 @@ export const useGraphStore = create<GraphState>()(
 
       if (streamControllers.get(nodeId) === controller) {
         if (!completedViaDone) {
+          flushTokens();
           set((state) => {
             const nextStreaming = { ...state.streamingNodeIds };
             delete nextStreaming[nodeId];
@@ -1605,6 +1632,8 @@ export const useGraphStore = create<GraphState>()(
         }
       }
     } catch (err) {
+      if (streamControllers.get(nodeId) !== controller) return;
+      flushTokens();
       const isAbort =
         controller.signal.aborted ||
         (err instanceof Error && err.name === 'AbortError');
@@ -1655,6 +1684,8 @@ export const useGraphStore = create<GraphState>()(
         });
       }
     } finally {
+      controller.signal.removeEventListener('abort', flushTokens);
+      if (frame !== undefined) cancelAnimationFrame(frame);
       resumeTemporalForStream();
       if (streamControllers.get(nodeId) === controller) {
         streamControllers.delete(nodeId);
