@@ -265,6 +265,7 @@ export interface GraphState {
   evalSuites: EvalSuite[];
   selectedEvalSuiteId: string | null;
   evalRuns: EvalRunSummary[];
+  evalRunsTotalCount: number;
   activeEvalRun: EvalRun | null;
   evalComparison: EvalRunCompareResponse | null;
   isEvalLoading: boolean;
@@ -282,7 +283,7 @@ export interface GraphState {
     baselineRunId?: string | null;
     model?: string | null;
   }) => Promise<EvalRun | null>;
-  fetchEvalRuns: (suiteId?: string | null) => Promise<void>;
+  fetchEvalRuns: (suiteId?: string | null, options?: { offset?: number; append?: boolean; limit?: number }) => Promise<void>;
   loadEvalRun: (runId: string) => Promise<void>;
   deleteEvalRun: (runId: string) => Promise<boolean>;
   compareEvalRuns: (baselineRunId: string, candidateRunId: string) => Promise<void>;
@@ -577,6 +578,7 @@ export const useGraphStore = create<GraphState>()(
   isRadixLoading: false,
   selectedEvalSuiteId: null,
   evalRuns: [],
+  evalRunsTotalCount: 0,
   activeEvalRun: null,
   evalComparison: null,
   isEvalLoading: false,
@@ -2374,6 +2376,7 @@ export const useGraphStore = create<GraphState>()(
       set((state) => ({
         activeEvalRun: run,
         evalRuns: [summary, ...state.evalRuns.filter((r) => r.run_id !== run.run_id)],
+        evalRunsTotalCount: state.evalRunsTotalCount + (state.evalRuns.some((r) => r.run_id === run.run_id) ? 0 : 1),
         activeInferenceMode: run.inference_mode,
         isEvalRunning: false,
       }));
@@ -2390,15 +2393,35 @@ export const useGraphStore = create<GraphState>()(
     }
   },
 
-  fetchEvalRuns: async (suiteId) => {
+  fetchEvalRuns: async (suiteId, options) => {
     const { workspaceId } = get();
+    const limit = options?.limit ?? 50;
+    const offset = options?.offset ?? 0;
+    const append = Boolean(options?.append);
     try {
-      const params = new URLSearchParams({ workspace_id: workspaceId });
+      const params = new URLSearchParams({
+        workspace_id: workspaceId,
+        limit: String(limit),
+        offset: String(offset),
+      });
       if (suiteId) params.set('suite_id', suiteId);
       const res = await fetch(`/api/evals/runs?${params.toString()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as EvalRunListResponse;
-      set({ evalRuns: data.runs });
+      set((state) => {
+        if (!append) {
+          return {
+            evalRuns: data.runs,
+            evalRunsTotalCount: data.total_count ?? data.runs.length,
+          };
+        }
+        const seen = new Set(state.evalRuns.map((r) => r.run_id));
+        const merged = [...state.evalRuns, ...data.runs.filter((r) => !seen.has(r.run_id))];
+        return {
+          evalRuns: merged,
+          evalRunsTotalCount: data.total_count ?? merged.length,
+        };
+      });
     } catch (err) {
       set({
         evalError: err instanceof Error ? err.message : 'Failed to load eval run history',
@@ -2428,6 +2451,7 @@ export const useGraphStore = create<GraphState>()(
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       set((state) => ({
         evalRuns: state.evalRuns.filter((r) => r.run_id !== runId),
+        evalRunsTotalCount: Math.max(0, state.evalRunsTotalCount - 1),
         activeEvalRun:
           state.activeEvalRun?.run_id === runId ? null : state.activeEvalRun,
         evalComparison:

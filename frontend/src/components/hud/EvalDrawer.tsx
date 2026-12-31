@@ -39,6 +39,7 @@ import {
   formatAssertionRule,
   formatPassRate,
   formatScoreDelta,
+  getFlakyBadgeClasses,
   getGateVerdictClasses,
   getRegressionBadgeClasses,
   getScoreBadgeClasses,
@@ -68,6 +69,8 @@ export const EvalDrawer: React.FC = () => {
   const selectedEvalSuiteId = useGraphStore((s) => s.selectedEvalSuiteId);
   const selectEvalSuite = useGraphStore((s) => s.selectEvalSuite);
   const evalRuns = useGraphStore((s) => s.evalRuns);
+  const evalRunsTotalCount = useGraphStore((s) => s.evalRunsTotalCount);
+  const evalSuiteStats = useGraphStore((s) => s.evalSuiteStats);
   const activeEvalRun = useGraphStore((s) => s.activeEvalRun);
   const evalComparison = useGraphStore((s) => s.evalComparison);
   const isEvalLoading = useGraphStore((s) => s.isEvalLoading);
@@ -93,6 +96,7 @@ export const EvalDrawer: React.FC = () => {
   const evalGateResult = useGraphStore((s) => s.evalGateResult);
   const duplicateEvalSuite = useGraphStore((s) => s.duplicateEvalSuite);
   const validateEvalSuiteDraft = useGraphStore((s) => s.validateEvalSuiteDraft);
+  const fetchEvalSuiteStats = useGraphStore((s) => s.fetchEvalSuiteStats);
   const exportEvalRun = useGraphStore((s) => s.exportEvalRun);
   const evaluateRegressionGate = useGraphStore((s) => s.evaluateRegressionGate);
 
@@ -167,6 +171,13 @@ export const EvalDrawer: React.FC = () => {
       setCandidateRunId(evalRuns[0].run_id);
     }
   }, [evalRuns, baselineRunId, candidateRunId]);
+
+  // Refresh suite stability stats when viewing History tab
+  useEffect(() => {
+    if (isEvalOpen && tab === 'history' && activeSuite) {
+      void fetchEvalSuiteStats(activeSuite.suite_id);
+    }
+  }, [isEvalOpen, tab, activeSuite, fetchEvalSuiteStats, evalRuns.length]);
 
   useEffect(() => {
     if (!isEvalOpen) return;
@@ -1235,10 +1246,46 @@ export const EvalDrawer: React.FC = () => {
               )}
             </div>
 
+            {/* Suite Stability & Flakiness Telemetry */}
+            {evalSuiteStats && evalSuiteStats.suite_id === activeSuite?.suite_id && evalSuiteStats.total_runs > 0 && (
+              <div className="rounded-xl border border-white/10 bg-slate-900/75 p-2.5 space-y-2 text-[10px] font-mono">
+                <div className="flex items-center justify-between gap-2 text-slate-400 uppercase">
+                  <span>Suite Stability ({evalSuiteStats.total_runs} runs)</span>
+                  <span className="text-emerald-300 tabular-nums font-semibold">
+                    {formatPassRate(evalSuiteStats.overall_pass_rate)} pass · avg{' '}
+                    {Math.round(evalSuiteStats.overall_avg_score * 100)}%
+                  </span>
+                </div>
+                <div className="space-y-1 max-h-36 overflow-y-auto">
+                  {evalSuiteStats.case_summaries.map((cs) => (
+                    <div
+                      key={cs.case_id}
+                      className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/80 border border-white/5"
+                    >
+                      <span className="text-slate-200 truncate">{cs.case_name}</span>
+                      <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                        <span className="text-slate-400">
+                          {Math.round(cs.min_score * 100)}–{Math.round(cs.max_score * 100)}%
+                        </span>
+                        <span
+                          className={`text-[8.5px] uppercase px-1.5 py-0.5 rounded border font-semibold ${getFlakyBadgeClasses(
+                            cs.is_flaky
+                          )}`}
+                        >
+                          {cs.is_flaky ? 'Flaky' : formatPassRate(cs.pass_rate)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Persisted Run History */}
             <div className="space-y-1.5">
               <div className="text-[10px] font-mono uppercase text-slate-400">
-                Saved Runs ({evalRuns.length})
+                Saved Runs ({evalRuns.length}
+                {evalRunsTotalCount > evalRuns.length ? ` of ${evalRunsTotalCount}` : ''})
               </div>
               {evalRuns.length === 0 ? (
                 <div className="text-[10px] font-mono text-slate-500 text-center py-4">
@@ -1288,6 +1335,15 @@ export const EvalDrawer: React.FC = () => {
                     </div>
                   );
                 })
+              )}
+              {evalRuns.length < evalRunsTotalCount && (
+                <button
+                  type="button"
+                  onClick={() => void fetchEvalRuns(null, { offset: evalRuns.length, append: true })}
+                  className="w-full py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/10 text-[10px] font-mono text-cyan-300 transition-colors"
+                >
+                  Load more runs ({evalRunsTotalCount - evalRuns.length} remaining)
+                </button>
               )}
             </div>
           </div>
