@@ -30,6 +30,8 @@ import { CanvasToolbar } from './components/hud/CanvasToolbar';
 import { ErrorBoundary } from './components/hud/ErrorBoundary';
 import { InspectorDrawer } from './components/hud/InspectorDrawer';
 import { HomepageDemoOverlay, LiveInteractiveTourHud } from './components/hud/HomepageDemoOverlay';
+import { ShortcutDialog } from './components/hud/ShortcutDialog';
+import { canvasShortcut } from './utils/canvasShortcut';
 import { QuickAskBar } from './components/hud/QuickAskBar';
 
 const LedgerDrawer = lazy(() =>
@@ -221,29 +223,34 @@ export const App: React.FC = () => {
     void fetchRadixTree();
   }, [fetchSnapshots, fetchTimeline, fetchEvalSuites, fetchEvalRuns, fetchRadixTree]);
 
-  // Global Zundo Undo/Redo shortcuts (ignores inputs/textareas/selects)
+  const shortcuts = useRef<HTMLDialogElement>(null);
   useEffect(() => {
+    if (isDemoOpen || isLiveTourActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey)) return;
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement
-      ) {
-        return;
-      }
-      const key = e.key.toLowerCase();
-      if (key === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        useGraphStore.temporal.getState().undo();
-      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
-        e.preventDefault();
-        useGraphStore.temporal.getState().redo();
+      const target = e.target instanceof HTMLElement ? e.target : undefined;
+      if (target?.closest('[role="dialog"]')) return;
+      const action = canvasShortcut(e, target);
+      if (!action || (action === 'arrange' && viewMode !== '2d')) return;
+      e.preventDefault();
+      switch (action) {
+        case 'help':
+          shortcuts.current?.showModal();
+          break;
+        case 'theme':
+          useGraphStore.getState().toggleTheme();
+          break;
+        case 'arrange':
+          window.dispatchEvent(new CustomEvent('loom:auto-arrange'));
+          break;
+        case 'undo':
+        case 'redo':
+          useGraphStore.temporal.getState()[action]();
+          break;
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [isDemoOpen, isLiveTourActive, viewMode]);
 
   const nodeTypes: NodeTypes = useMemo(
     () => ({
@@ -361,7 +368,10 @@ export const App: React.FC = () => {
           </Suspense>
         </ErrorBoundary>
         <InspectorDrawer />
-        {!isDemoOpen && !isLiveTourActive && <QuickAskBar />}
+        {!isDemoOpen && !isLiveTourActive && (
+          <QuickAskBar onOpenShortcuts={() => shortcuts.current?.showModal()} />
+        )}
+        <ShortcutDialog dialogRef={shortcuts} />
       </main>
 
       <HomepageDemoOverlay

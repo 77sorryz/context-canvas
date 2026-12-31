@@ -238,6 +238,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({ onOpenDemo }) => {
           <button
             type="button"
             onClick={toggleTheme}
+            aria-keyshortcuts="Alt+Shift+T"
             aria-label="Switch to Dark Mode"
             title="Switch to Obsidian Dark Mode"
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-[10px] uppercase tracking-wider border-[1.5px] border-black text-black hover:bg-black hover:text-white transition-colors shrink-0"
@@ -498,6 +499,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({ onOpenDemo }) => {
         <button
           type="button"
           onClick={toggleTheme}
+          aria-keyshortcuts="Alt+Shift+T"
           aria-label="Switch to White Mode"
           title="Switch to 50/50 White Monochrome Mode"
           className="p-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.09] text-slate-300 border border-white/[0.08] transition-all active:scale-[0.95] shrink-0"
