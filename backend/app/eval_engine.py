@@ -555,11 +555,13 @@ async def run_eval_matrix(
     results: List[EvalCaseResult] = []
     target_summaries: List[EvalTargetSummary] = []
     any_fallback = False
+    overall_live_modes: List[InferenceMode] = []
 
     for target in targets:
         nodes, edges, resolved_snap_id, resolved_branch_name = target_graphs[target.id]
         target_results: List[EvalCaseResult] = []
         target_any_fallback = False
+        target_live_modes: List[InferenceMode] = []
 
         for case in suite.cases:
             case_nodes, case_edges = apply_prompt_override(
@@ -609,6 +611,9 @@ async def run_eval_matrix(
             if mode == "fallback":
                 any_fallback = True
                 target_any_fallback = True
+            else:
+                target_live_modes.append(mode)
+                overall_live_modes.append(mode)
 
             completion_tokens = estimate_token_count(output)
             ref_sim: Optional[float] = None
@@ -649,7 +654,11 @@ async def run_eval_matrix(
 
         t_total = len(target_results)
         t_passed = sum(1 for r in target_results if r.passed)
-        t_mode: InferenceMode = "fallback" if target_any_fallback or t_total == 0 else "ollama"
+        t_mode: InferenceMode = (
+            "fallback"
+            if target_any_fallback or t_total == 0
+            else (target_live_modes[0] if target_live_modes else "ollama")
+        )
         target_summaries.append(
             EvalTargetSummary(
                 target_id=target.id,
@@ -678,7 +687,11 @@ async def run_eval_matrix(
 
     total_cells = len(results)
     passed_count = sum(1 for r in results if r.passed)
-    overall_mode: InferenceMode = "fallback" if any_fallback or total_cells == 0 else "ollama"
+    overall_mode: InferenceMode = (
+        "fallback"
+        if any_fallback or total_cells == 0
+        else (overall_live_modes[0] if overall_live_modes else "ollama")
+    )
 
     return EvalRun(
         run_id=run_id,

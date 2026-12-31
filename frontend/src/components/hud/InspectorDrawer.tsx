@@ -20,7 +20,13 @@ import { useGraphStore } from '../../store/useGraphStore';
 import { getAttributionColorTier } from '../../utils/streamClient';
 import { TokenHeatmap } from '../canvas/TokenHeatmap';
 
-export const InspectorDrawer: React.FC = () => {
+export interface InspectorDrawerProps {
+  bottomOffsetClass?: string;
+}
+
+export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
+  bottomOffsetClass = 'bottom-4',
+}) => {
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'prompt' | 'attribution' | 'radix'>('prompt');
   const [copied, setCopied] = useState(false);
@@ -74,7 +80,9 @@ export const InspectorDrawer: React.FC = () => {
   };
 
   return (
-    <div className="gsap-inspector absolute bottom-4 left-1/2 -translate-x-1/2 z-20 w-[min(700px,calc(100vw-22rem))]">
+    <div
+      className={`gsap-inspector absolute left-1/2 -translate-x-1/2 z-20 w-[min(700px,calc(100vw-22rem))] transition-[bottom] duration-200 ${bottomOffsetClass}`}
+    >
       <div className="glass-panel rounded-2xl overflow-hidden transition-all duration-300">
         {/* Toggle Bar */}
         <button

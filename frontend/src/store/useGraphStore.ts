@@ -1112,25 +1112,16 @@ export const useGraphStore = create<GraphState>()(
   },
 
   loadSnapshot: async (snapshotId) => {
-    abortAllStreams();
-    latestScrubSeq += 1;
     set({
       isLedgerLoading: true,
       ledgerError: null,
-      streamingNodeIds: {},
-      attributingNodeId: null,
-      lastAttributionResult: null,
-      activeInferenceMode: null,
-      lastFallbackReason: null,
-      isTimeTraveling: false,
-      timeTravelSnapshotId: null,
-      isPlayingTimeline: false,
-      liveWorkingBuffer: null,
     });
     try {
       const res = await fetch(`/api/snapshots/${encodeURIComponent(snapshotId)}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const snap = (await res.json()) as GraphSnapshot;
+      abortAllStreams();
+      latestScrubSeq += 1;
       snapshotPayloadCache.set(snap.snapshot_id, snap);
       const hydrated = hydrateSnapshotPayload(snap);
       const matchIdx = get().timelineEntries.findIndex(
@@ -1142,10 +1133,17 @@ export const useGraphStore = create<GraphState>()(
         edges: hydrated.edges,
         selectedNodeId: null,
         compileResult: null,
+        streamingNodeIds: {},
+        attributingNodeId: null,
+        lastAttributionResult: null,
         totalTokens: calculateTokens(hydrated.nodes),
         activeBranch: snap.branch_name || 'main',
         activeSnapshotId: snap.snapshot_id,
         timeTravelIndex: matchIdx,
+        isTimeTraveling: false,
+        timeTravelSnapshotId: null,
+        isPlayingTimeline: false,
+        liveWorkingBuffer: null,
         activeInferenceMode: hydrated.inferenceMode,
         lastFallbackReason: hydrated.fallbackReason,
         isDirty: false,
@@ -1902,15 +1900,9 @@ export const useGraphStore = create<GraphState>()(
 
   checkoutBranch: async (branchName) => {
     const { workspaceId } = get();
-    abortAllStreams();
-    latestScrubSeq += 1;
     set({
       isLedgerLoading: true,
       ledgerError: null,
-      isPlayingTimeline: false,
-      isTimeTraveling: false,
-      timeTravelSnapshotId: null,
-      liveWorkingBuffer: null,
     });
     try {
       const res = await fetch('/api/branches/checkout', {
@@ -1923,6 +1915,8 @@ export const useGraphStore = create<GraphState>()(
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const head = (await res.json()) as GraphSnapshot;
+      abortAllStreams();
+      latestScrubSeq += 1;
       snapshotPayloadCache.set(head.snapshot_id, head);
       const hydrated = hydrateSnapshotPayload(head);
       set({
@@ -1930,12 +1924,18 @@ export const useGraphStore = create<GraphState>()(
         edges: hydrated.edges,
         selectedNodeId: null,
         compileResult: null,
+        streamingNodeIds: {},
+        attributingNodeId: null,
         lastAttributionResult: null,
         totalTokens: calculateTokens(hydrated.nodes),
         activeBranch: head.branch_name || branchName,
         activeSnapshotId: head.snapshot_id,
         activeInferenceMode: hydrated.inferenceMode,
         lastFallbackReason: hydrated.fallbackReason,
+        isPlayingTimeline: false,
+        isTimeTraveling: false,
+        timeTravelSnapshotId: null,
+        liveWorkingBuffer: null,
         isDirty: false,
         isLedgerLoading: false,
       });

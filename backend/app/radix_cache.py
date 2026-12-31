@@ -144,7 +144,7 @@ class RadixKVCache:
 
                 for cid in curr.children_ids:
                     child = self._nodes.get(cid)
-                    if child is None or not child.tokens:
+                    if child is None or not child.tokens or child.model != model:
                         continue
                     lcp = self._common_prefix_len(remaining, child.tokens)
                     if lcp > best_lcp:

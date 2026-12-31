@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Send,
   Sparkles,
@@ -36,13 +36,20 @@ const MODELS = [
   { id: 'llama3.2:1b', label: 'Ollama Llama 3.2' },
 ];
 
-const IGNORED_DIRS = ['node_modules/', '.git/', 'dist/', 'build/', '__pycache__/', '.venv/', 'venv/'];
+const IGNORED_DIR_RE = /(?:^|\/)(?:node_modules|\.git|dist|build|__pycache__|\.venv|venv)(?:\/|$)/i;
+const SECRET_FILE_RE =
+  /(?:^|\/)(?:\.env(?:\.[^/]+)?|\.npmrc|\.pypirc|id_rsa|id_ed25519|credentials\.json|secrets\.json|service[-_]?account.*\.json|.*\.(?:pem|key|p12|pfx))$/i;
+const MAX_TEXT_READ_BYTES = 200_000;
 const TEXT_EXTS = new Set([
-  'txt', 'md', 'markdown', 'json', 'yaml', 'yml', 'toml', 'ini', 'env',
+  'txt', 'md', 'markdown', 'json', 'yaml', 'yml', 'toml', 'ini',
   'js', 'jsx', 'ts', 'tsx', 'py', 'rb', 'go', 'rs', 'java', 'c', 'cpp', 'h',
   'css', 'scss', 'html', 'xml', 'svg', 'sql', 'sh', 'bash', 'csv', 'log',
   'dockerfile', 'gitignore',
 ]);
+
+function isSecretFile(pathOrName: string): boolean {
+  return SECRET_FILE_RE.test(pathOrName.replace(/\\/g, '/'));
+}
 
 function isLikelyTextFile(file: File): boolean {
   if (file.type.startsWith('text/') || file.type === 'application/json' || file.type === 'application/xml') {
@@ -96,8 +103,16 @@ export const QuickAskBar: React.FC<{ onOpenShortcuts: () => void }> = ({ onOpenS
     () => (llmNode?.data?.model as string) || 'gemini-2.5-flash'
   );
   const [attachments, setAttachments] = useState<StagedAttachment[]>([]);
+  const [skippedSecretCount, setSkippedSecretCount] = useState(0);
   const [showGuide, setShowGuide] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
+
+  const llmModel = typeof llmNode?.data?.model === 'string' ? llmNode.data.model : undefined;
+  useEffect(() => {
+    if (llmModel) {
+      setSelectedModel(llmModel);
+    }
+  }, [llmNode?.id, llmModel]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -113,17 +128,24 @@ export const QuickAskBar: React.FC<{ onOpenShortcuts: () => void }> = ({ onOpenS
     if (isFolder) {
       const firstPath = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath || '';
       const folderName = firstPath.includes('/') ? firstPath.split('/')[0] : 'Uploaded Folder';
+      let secretSkipped = 0;
       const usable = files.filter((f) => {
-        const rel = ((f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name).toLowerCase();
-        return !IGNORED_DIRS.some((d) => rel.includes(d)) && isLikelyTextFile(f);
+        const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+        if (IGNORED_DIR_RE.test(rel.replace(/\\/g, '/'))) return false;
+        if (isSecretFile(rel)) {
+          secretSkipped += 1;
+          return false;
+        }
+        return isLikelyTextFile(f);
       });
+      if (secretSkipped > 0) setSkippedSecretCount((prev) => prev + secretSkipped);
       const picked = usable.slice(0, 10);
       const sections: string[] = [
         `Folder: ${folderName} (${usable.length} readable text/code files; showing top ${picked.length})`,
       ];
       for (const f of picked) {
         const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
-        const text = (await f.text()).slice(0, 1400);
+        const text = (await f.slice(0, MAX_TEXT_READ_BYTES).text()).slice(0, 1400);
         sections.push(`\n--- ${rel} ---\n${text}`);
       }
       setAttachments((prev) => [
@@ -140,7 +162,12 @@ export const QuickAskBar: React.FC<{ onOpenShortcuts: () => void }> = ({ onOpenS
     }
 
     const next: StagedAttachment[] = [];
+    let secretSkipped = 0;
     for (const file of files.slice(0, 6)) {
+      if (isSecretFile(file.name)) {
+        secretSkipped += 1;
+        continue;
+      }
       if (file.type.startsWith('image/')) {
         const dataUrl = await readAsDataUrl(file);
         const { w, h } = await readImageDimensions(dataUrl);
@@ -150,11 +177,11 @@ export const QuickAskBar: React.FC<{ onOpenShortcuts: () => void }> = ({ onOpenS
           kind: 'image',
           name: file.name || 'pasted-image.png',
           previewUrl: dataUrl,
-          content: `[Attached Image Context]\nFilename: ${file.name || 'pasted-image.png'}\nDimensions: ${w}x${h}px · Size: ${kb} KB · Type: ${file.type}\nUser Note: Analyze or reference this attached visual asset alongside the active prompt.`,
+          content: `[Attached Image Context — metadata only; pixels not sent]\nFilename: ${file.name || 'pasted-image.png'}\nDimensions: ${w}x${h}px · Size: ${kb} KB · Type: ${file.type}`,
           meta: `${w}×${h} · ${kb}KB`,
         });
       } else if (isLikelyTextFile(file)) {
-        const raw = await file.text();
+        const raw = await file.slice(0, MAX_TEXT_READ_BYTES).text();
         const trimmed = raw.slice(0, 6000);
         const kb = Math.max(1, Math.round(file.size / 1024));
         next.push({
@@ -175,6 +202,7 @@ export const QuickAskBar: React.FC<{ onOpenShortcuts: () => void }> = ({ onOpenS
         });
       }
     }
+    if (secretSkipped > 0) setSkippedSecretCount((prev) => prev + secretSkipped);
     setAttachments((prev) => [...prev, ...next]);
   };
 
@@ -412,6 +440,30 @@ export const QuickAskBar: React.FC<{ onOpenShortcuts: () => void }> = ({ onOpenS
         </div>
       )}
 
+      {/* Notice if secret files were automatically skipped */}
+      {skippedSecretCount > 0 && (
+        <div
+          role="status"
+          className={`mb-2 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] font-mono ${
+            isLight
+              ? 'bg-white border-2 border-black text-black'
+              : 'rounded-xl bg-amber-500/15 border border-amber-400/35 text-amber-200'
+          }`}
+        >
+          <span>
+            Skipped {skippedSecretCount} secret/credential file{skippedSecretCount === 1 ? '' : 's'} (e.g. .env, .key, .pem) for safety.
+          </span>
+          <button
+            type="button"
+            onClick={() => setSkippedSecretCount(0)}
+            aria-label="Dismiss skipped files notice"
+            className="opacity-70 hover:opacity-100"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
       {/* Staged Attachment Preview Chips (Files, Folders, Images) */}
       {attachments.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-2 px-1">
@@ -581,7 +633,7 @@ export const QuickAskBar: React.FC<{ onOpenShortcuts: () => void }> = ({ onOpenS
               : 'rounded-xl bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 border border-purple-400/30'
           }`}
         >
-          <Sparkles className={`w-3.5 h-3.5 ${isAttributing ? 'animate-spin' : ''}`} />
+          <Sparkles className={`w-3.5 h-3.5 ${isAttributing ? 'motion-safe:animate-spin' : ''}`} />
           <span>{isAttributing ? 'Scoring...' : 'Attribute'}</span>
         </button>
 

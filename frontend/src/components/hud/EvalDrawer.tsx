@@ -351,7 +351,7 @@ export const EvalDrawer: React.FC = () => {
     a.href = url;
     a.download = `${activeEvalRun.run_id}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleRunGate = async () => {
@@ -560,18 +560,20 @@ export const EvalDrawer: React.FC = () => {
                   <div className="rounded-lg bg-slate-900/80 border border-white/10 p-2">
                     <div className="text-[9px] font-mono uppercase text-slate-500">Mode</div>
                     <div
-                      className={`text-[10px] font-mono font-semibold flex items-center gap-1 mt-0.5 ${
-                        activeEvalRun.inference_mode === 'ollama'
+                      className={`text-[10px] font-mono font-semibold flex items-center gap-1 mt-0.5 capitalize ${
+                        activeEvalRun.inference_mode !== 'fallback'
                           ? 'text-emerald-300'
                           : 'text-amber-300'
                       }`}
                     >
-                      {activeEvalRun.inference_mode === 'ollama' ? (
+                      {activeEvalRun.inference_mode !== 'fallback' ? (
                         <Radio className="w-3 h-3" />
                       ) : (
                         <AlertTriangle className="w-3 h-3" />
                       )}
-                      {activeEvalRun.inference_mode === 'ollama' ? 'Live' : 'Fallback'}
+                      {activeEvalRun.inference_mode !== 'fallback'
+                        ? activeEvalRun.inference_mode
+                        : 'Fallback'}
                     </div>
                   </div>
                 </div>

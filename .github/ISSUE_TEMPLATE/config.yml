@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Contributing Guide
+    url: https://github.com/kishorm3795/context-canvas/blob/main/CONTRIBUTING.md
+    about: Local setup, test commands, and PR conventions for Loom
+  - name: Security Policy
+    url: https://github.com/kishorm3795/context-canvas/blob/main/SECURITY.md
+    about: How to responsibly report security vulnerabilities

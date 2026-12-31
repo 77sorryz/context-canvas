@@ -8,5 +8,15 @@ frontend/dist
 backend/venv
 backend/.venv
 backend/data/*.db
+backend/data/*.db-wal
+backend/data/*.db-shm
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
 .env
+.env.*
+**/.env
+**/.env.*
+docs/*.webm
 *.log

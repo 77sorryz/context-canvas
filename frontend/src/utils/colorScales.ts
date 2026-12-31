@@ -59,18 +59,28 @@ export function samplePaletteColor(score: number, palette: HeatmapPalette = 'inf
  */
 export function getPaletteTokenHeatStyle(
   score: number,
-  palette: HeatmapPalette = 'inferno'
+  palette: HeatmapPalette = 'inferno',
+  theme: 'dark' | 'light' = 'dark'
 ): CSSProperties {
   const clamped = clamp01(score);
   if (clamped < 0.12) {
     return {
-      color: '#CBD5E1',
+      color: theme === 'light' ? '#1E293B' : '#CBD5E1',
       backgroundColor: 'transparent',
       borderColor: 'transparent',
     };
   }
   const hex = samplePaletteColor(clamped, palette);
   const [r, g, b] = parseRgbString(hex);
+  if (theme === 'light') {
+    const bgAlpha = 0.18 + clamped * 0.24;
+    const borderAlpha = 0.45 + clamped * 0.4;
+    return {
+      color: '#0F172A',
+      backgroundColor: `rgba(${r}, ${g}, ${b}, ${bgAlpha.toFixed(3)})`,
+      borderColor: `rgba(${r}, ${g}, ${b}, ${borderAlpha.toFixed(3)})`,
+    };
+  }
   const bgAlpha = 0.14 + clamped * 0.26;
   const borderAlpha = 0.28 + clamped * 0.42;
   return {
@@ -86,16 +96,17 @@ export function getPaletteTokenHeatStyle(
  */
 export function getLogprobTokenStyle(
   prob: number,
-  palette: HeatmapPalette = 'inferno'
+  palette: HeatmapPalette = 'inferno',
+  theme: 'dark' | 'light' = 'dark'
 ): CSSProperties {
   const p = clamp01(prob);
   if (p < HALLUCINATION_PROB_THRESHOLD) {
     const severity = 1 - p / HALLUCINATION_PROB_THRESHOLD;
     return {
-      color: '#FECDD3',
-      backgroundColor: `rgba(255, 51, 102, ${(0.22 + severity * 0.22).toFixed(3)})`,
-      borderColor: `rgba(255, 51, 102, ${(0.55 + severity * 0.35).toFixed(3)})`,
-      textDecoration: 'underline wavy rgba(255, 51, 102, 0.75)',
+      color: theme === 'light' ? '#881337' : '#FECDD3',
+      backgroundColor: `rgba(255, 51, 102, ${(theme === 'light' ? 0.14 + severity * 0.16 : 0.22 + severity * 0.22).toFixed(3)})`,
+      borderColor: `rgba(225, 29, 72, ${(0.55 + severity * 0.35).toFixed(3)})`,
+      textDecoration: 'underline wavy rgba(225, 29, 72, 0.85)',
       textUnderlineOffset: '2px',
     };
   }
@@ -104,15 +115,15 @@ export function getLogprobTokenStyle(
     const hex = samplePaletteColor(1 - p, palette);
     const [r, g, b] = parseRgbString(hex);
     return {
-      color: '#FDE68A',
-      backgroundColor: `rgba(${r}, ${g}, ${b}, 0.18)`,
-      borderColor: `rgba(${r}, ${g}, ${b}, 0.42)`,
+      color: theme === 'light' ? '#78350F' : '#FDE68A',
+      backgroundColor: `rgba(${r}, ${g}, ${b}, ${theme === 'light' ? '0.2' : '0.18'})`,
+      borderColor: `rgba(${r}, ${g}, ${b}, ${theme === 'light' ? '0.55' : '0.42'})`,
     };
   }
   return {
-    color: '#E2E8F0',
-    backgroundColor: 'rgba(0, 255, 157, 0.06)',
-    borderColor: 'rgba(0, 255, 157, 0.16)',
+    color: theme === 'light' ? '#064E3B' : '#E2E8F0',
+    backgroundColor: theme === 'light' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(0, 255, 157, 0.06)',
+    borderColor: theme === 'light' ? 'rgba(5, 150, 105, 0.35)' : 'rgba(0, 255, 157, 0.16)',
   };
 }
 

@@ -264,6 +264,11 @@ GROQ_CLOUD_MODELS = frozenset(
         "gemma2-9b-it",
     }
 )
+_GEMINI_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _is_valid_gemini_model(model_name: str) -> bool:
+    return bool(model_name and model_name.lower().startswith("gemini") and _GEMINI_MODEL_RE.fullmatch(model_name))
 
 
 def get_gemini_api_key() -> str:
@@ -303,11 +308,11 @@ def get_cloud_backends_status() -> List[InferenceBackendInfo]:
             id="groq",
             name="Groq Cloud API (OpenAI-Compatible)",
             available=groq_ready,
-            supports_logprobs=True,
+            supports_logprobs=False,
             supports_attention_weights=False,
             supports_kv_cache_fork=False,
             details=(
-                f"Ready with default model {get_default_groq_model()}"
+                f"Ready with default model {get_default_groq_model()} (token logprobs currently synthetic)."
                 if groq_ready
                 else "Set GROQ_API_KEY to enable live hosted Groq responses."
             ),
@@ -330,7 +335,7 @@ def _resolve_cloud_provider(
     groq_key = get_groq_api_key()
 
     if lower.startswith("gemini"):
-        if gemini_key:
+        if gemini_key and _is_valid_gemini_model(normalized):
             return ("gemini", normalized)
         return None
 
@@ -344,7 +349,9 @@ def _resolve_cloud_provider(
         return None
 
     if gemini_key:
-        return ("gemini", get_default_gemini_model())
+        default_gemini = get_default_gemini_model()
+        if _is_valid_gemini_model(default_gemini):
+            return ("gemini", default_gemini)
     if groq_key:
         return ("groq", get_default_groq_model())
     return None
@@ -363,6 +370,8 @@ async def _generate_cloud_completion(
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             if provider == "gemini":
+                if not _is_valid_gemini_model(cloud_model):
+                    return None, f"Invalid Gemini model identifier: '{cloud_model[:64]}'"
                 api_key = get_gemini_api_key()
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{cloud_model}:generateContent"
                 gen_config: Dict[str, Any] = {"temperature": temperature, "topP": top_p}
@@ -428,6 +437,9 @@ async def _stream_cloud_tokens(
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             if provider == "gemini":
+                if not _is_valid_gemini_model(cloud_model):
+                    yield "", f"Invalid Gemini model identifier: '{cloud_model[:64]}'"
+                    return
                 api_key = get_gemini_api_key()
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{cloud_model}:streamGenerateContent?alt=sse"
                 payload = {
@@ -1197,6 +1209,52 @@ async def stream_inference_events(
             )
             return
         fallback_reason = cloud_err or f"{cloud_provider.title()} returned an empty response"
+        if start_emitted:
+            fallback_reason = f"{cloud_provider.title()} stream interrupted mid-response: {cloud_err or 'stream closed early'}"
+            heuristic_full = generate_heuristic_response(
+                assembled_prompt=assembled_prompt,
+                model=model,
+                temperature=temperature,
+            )
+            continuation_text = _build_midstream_recovery_text(
+                emitted_so_far="".join(emitted_tokens),
+                full_heuristic=heuristic_full,
+            )
+            for chunk in _tokenize_for_streaming(continuation_text):
+                if first_token_ts is None:
+                    first_token_ts = time.perf_counter()
+                elapsed_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
+                emitted_tokens.append(chunk)
+                lp_info = _synthesize_token_logprob(chunk, grounded_words, token_index, top_k=top_logprobs)
+                yield format_sse_event("token", _build_token_event(chunk, elapsed_ms, "fallback", lp_info))
+                token_index += 1
+                if delay_ms > 0:
+                    await asyncio.sleep(delay_ms / 1000.0)
+            full_output = "".join(emitted_tokens)
+            metrics = _compute_metrics(
+                start_ts=start_ts,
+                first_token_ts=first_token_ts,
+                emitted_tokens=emitted_tokens,
+                output=full_output,
+                inference_mode="fallback",
+                fallback_reason=fallback_reason,
+            )
+            yield format_sse_event(
+                "done",
+                {
+                    "target_id": target_id,
+                    "model": cloud_model,
+                    "inference_mode": "fallback",
+                    "fallback_reason": fallback_reason,
+                    "output": full_output,
+                    "total_context_tokens": total_context_tokens,
+                    "metrics": metrics.model_dump(),
+                    "hallucination_count": hallucination_count,
+                    "token_logprobs": emitted_logprobs if logprobs else [],
+                    **_base_kv_meta(),
+                },
+            )
+            return
 
     payload: Dict[str, Any] = {
         "model": model,
@@ -1404,7 +1462,11 @@ async def stream_inference_events(
                 )
                 return
             if cloud_err:
-                fallback_reason = cloud_err
+                fallback_reason = (
+                    f"{cloud_provider.title()} stream interrupted mid-response: {cloud_err}"
+                    if start_emitted
+                    else cloud_err
+                )
 
     # Full fallback or mid-stream continuation
     reason = fallback_reason or "Ollama fallback activated"
@@ -1429,7 +1491,7 @@ async def stream_inference_events(
         )
         continuation_text = heuristic_full
     else:
-        reason = "Ollama stream interrupted mid-response"
+        reason = fallback_reason or "Stream interrupted mid-response"
         continuation_text = _build_midstream_recovery_text(
             emitted_so_far="".join(emitted_tokens),
             full_heuristic=heuristic_full,

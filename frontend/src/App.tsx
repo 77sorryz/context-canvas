@@ -172,6 +172,7 @@ export const App: React.FC = () => {
   const fetchEvalRuns = useGraphStore((s) => s.fetchEvalRuns);
   const fetchRadixTree = useGraphStore((s) => s.fetchRadixTree);
   const isTimeTraveling = useGraphStore((s) => s.isTimeTraveling);
+  const isTimelineOpen = useGraphStore((s) => s.isTimelineOpen);
   const isLedgerOpen = useGraphStore((s) => s.isLedgerOpen);
   const isEvalOpen = useGraphStore((s) => s.isEvalOpen);
   const theme = useGraphStore((s) => s.theme);
@@ -367,7 +368,11 @@ export const App: React.FC = () => {
             {(hasOpenedEval || isEvalOpen) && <EvalDrawer />}
           </Suspense>
         </ErrorBoundary>
-        <InspectorDrawer />
+        <InspectorDrawer
+          bottomOffsetClass={
+            !isDemoOpen && !isLiveTourActive && !isTimelineOpen ? 'bottom-[88px]' : 'bottom-4'
+          }
+        />
         {!isDemoOpen && !isLiveTourActive && (
           <QuickAskBar onOpenShortcuts={() => shortcuts.current?.showModal()} />
         )}

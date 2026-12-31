@@ -5,9 +5,17 @@
 **Figma meets an LLM interpretability engine.**  
 A spatial 2D/3D developer workbench for visual context packing, non-destructive prompt muting & branching, leave-one-out token attribution, time-travel history scrubbing, automated eval suites, and Radix KV-cache inspection.
 
-**[🚀 Launch Live Demo (Render)](https://loom-context-canvas.onrender.com/)** · `v0.6.0` · `MIT License` · `React 19 + React Flow + Three.js` · `FastAPI + SQLite` · `Gemini / Groq / Ollama`
+**[Launch Live Demo](https://loom-context-canvas.onrender.com/)**
+
+[![CI](https://github.com/kishorm3795/context-canvas/actions/workflows/ci.yml/badge.svg)](https://github.com/kishorm3795/context-canvas/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/kishorm3795/context-canvas?style=flat)](https://github.com/kishorm3795/context-canvas/stargazers)
+![Version](https://img.shields.io/badge/version-0.6.0-22D3EE)
+![Stack](https://img.shields.io/badge/stack-React%2019%20%7C%20FastAPI%20%7C%20SQLite-A78BFA)
 
 <img src="docs/loom-demo.gif" alt="Loom ContextGraph 7-Chapter Interactive Walkthrough Demo" width="100%" />
+
+> **Demo note:** The animation above is a synthesized 7-chapter walkthrough. Live API demos work out of the box in zero-cost deterministic fallback mode, or with your own Gemini, Groq, or local Ollama model.
 
 </div>
 
@@ -23,6 +31,18 @@ Debugging long prompts and RAG pipelines in raw text editors hides which context
 - **Fork, diff, time-travel & evaluate:** Spawn side-by-side A/B `DiffForkNode` comparisons, scrub across SQLite branch lineage in a floating Time-Travel bar, and run weighted Case × Target regression eval suites with CI gating.
 - **Switch themes & dimensions:** Toggle between **Obsidian Atelier** (dark glassmorphic HUD) and a **50/50 pure black & white brutalist** light mode, or flip the entire graph into an interactive **React Three Fiber 3D spatial view**.
 - **Works anywhere:** Supports live **Google Gemini API**, **Groq Cloud API**, local **Ollama**, optional `llama-cpp-python`, and a zero-dependency **deterministic fallback** engine for instant demos.
+
+### How Loom Compares
+| Capability | Loom (ContextGraph) | Promptfoo | LangSmith / Arize Phoenix |
+| --- | :---: | :---: | :---: |
+| Spatial 2D/3D DAG prompt & context canvas | Yes | — | — |
+| Non-destructive node muting & live token budget | Yes | — | — |
+| Leave-one-out ablation & token heatmaps | Yes | — | Partial |
+| Local-first SQLite branching & time-travel scrubber | Yes | — | Trace logs |
+| Automated eval matrix & CI regression gate | Yes | Yes | Yes |
+| Zero-cost offline deterministic fallback mode | Yes | — | — |
+
+> **Transparency on telemetry:** Native token `logprobs` are parsed when returned by Ollama. When running Gemini, Groq, or offline fallback (or Ollama builds without logprobs), displayed token probabilities and the in-memory RadixAttention prefix tree are **heuristic / simulated** visualizations rather than raw GPU KV-cache tensors.
 
 ---
 
@@ -56,7 +76,17 @@ Debugging long prompts and RAG pipelines in raw text editors hides which context
 
 ## Quick Start
 
-### 1. Backend (FastAPI)
+### One-Command Quick Start (Docker Compose)
+```bash
+git clone https://github.com/kishorm3795/context-canvas.git
+cd context-canvas
+docker compose up --build
+```
+Open `http://localhost:8000` (includes a persistent `loom_data` volume for SQLite snapshots, branches, and eval runs). Pass `GEMINI_API_KEY` or `GROQ_API_KEY` in your shell or `.env` for live cloud models — leave blank for zero-cost fallback mode.
+
+### Local Development Setup
+
+#### 1. Backend (FastAPI)
 ```bash
 cd backend
 python3 -m venv venv && source venv/bin/activate
@@ -64,7 +94,7 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
-### 2. Frontend (React + Vite)
+#### 2. Frontend (React + Vite)
 ```bash
 cd frontend
 npm install
@@ -73,19 +103,28 @@ npm run dev
 
 Visit `http://localhost:5173`.
 
-### 3. Live Cloud or Local Models (Optional)
+#### 3. Live Cloud or Local Models (Optional)
 Copy [.env.example](.env.example) to `.env` and set **any** of:
 - `GEMINI_API_KEY` — live Google Gemini (`gemini-2.5-flash`, `gemini-2.0-flash`)
 - `GROQ_API_KEY` — live Groq Cloud (`llama-3.3-70b-versatile`, `llama-3.1-8b-instant`)
 - `OLLAMA_BASE_URL` — local Ollama (`llama3.2:1b`, `mistral:7b`, `qwen2.5:1.5b`)
 - Leave all blank to run in zero-cost deterministic context-grounded fallback mode.
 
-### 4. One-Container Docker Deploy
+#### 4. Standalone Docker Build
 ```bash
 docker build -t loom-context-canvas .
-docker run -p 8000:8000 -e GEMINI_API_KEY="your_key" loom-context-canvas
+docker run -p 8000:8000 -v loom_data:/app/backend/data -e GEMINI_API_KEY="your_key" loom-context-canvas
 ```
-Includes a pre-configured [render.yaml](render.yaml) Blueprint and multi-stage [Dockerfile](Dockerfile) for single-service deployment.
+Includes a pre-configured [render.yaml](render.yaml) Blueprint, [docker-compose.yml](docker-compose.yml), and multi-stage non-root [Dockerfile](Dockerfile) for single-service deployment.
+
+> **Security note:** Do not expose an unauthenticated deployment backed by paid cloud API keys to the public internet without upstream auth and rate limiting. See [SECURITY.md](SECURITY.md).
+
+## Keyboard Shortcuts
+- `?` — Open keyboard shortcuts dialog
+- `Cmd/Ctrl + Z` / `Cmd/Ctrl + Shift + Z` (or `Y`) — Undo / redo canvas edits
+- `Alt + Shift + A` — Auto-arrange DAG nodes (2D view)
+- `Alt + Shift + T` — Toggle Obsidian Dark / Brutalist Light theme
+- `Cmd/Ctrl + V` — Paste images or files when focused in Quick Ask
 
 ---
 
