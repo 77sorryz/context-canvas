@@ -43,8 +43,13 @@ FastAPI asynchronous telemetry, context compilation, diff/similarity, SQLite sna
 
 ## Environment Variables
 - `LOOM_DB_PATH` — Optional path to the SQLite ledger database (default: `backend/data/loom_ledger.db`)
+- `GEMINI_API_KEY` — Optional Google AI Studio API key for live Gemini inference
+- `GEMINI_DEFAULT_MODEL` — Default Gemini model (default: `gemini-2.5-flash`)
+- `GROQ_API_KEY` — Optional Groq API key for live OpenAI-compatible inference
+- `GROQ_DEFAULT_MODEL` — Default Groq model (default: `llama-3.3-70b-versatile`)
 - `OLLAMA_BASE_URL` — Base URL for the local Ollama daemon (default: `http://127.0.0.1:11434`)
 - `OLLAMA_CONNECT_TIMEOUT_SECONDS` — Connect timeout for fast local fallback (default: `1.5`)
 - `OLLAMA_READ_TIMEOUT_SECONDS` — Stream read timeout (default: `30.0`)
 - `LOOM_MOCK_TOKEN_DELAY_MS` — Inter-token delay in milliseconds during fallback streaming (default: `15`; set to `0` in tests)
 - `LOOM_ALLOWED_ORIGINS` — Comma-separated CORS origins (default: `http://localhost:5173,http://127.0.0.1:5173`; credentials are disabled automatically if `*` is specified)
+- `LLAMA_GGUF_PATH` — Optional path to a local GGUF model when `llama-cpp-python` is installed

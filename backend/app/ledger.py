@@ -55,12 +55,16 @@ class SQLiteLedger:
     def __init__(self, db_path: Optional[str | Path] = None) -> None:
         resolved = db_path or os.environ.get("LOOM_DB_PATH") or DEFAULT_DB_PATH
         self.db_path = Path(resolved)
+        self._wal_ready = False
 
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=15000;")
+        if not self._wal_ready:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            self._wal_ready = True
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 
@@ -165,6 +169,14 @@ class SQLiteLedger:
         edges_payload = [e.model_dump(exclude_none=True) for e in req.edges]
 
         with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT workspace_id FROM snapshots WHERE snapshot_id = ?",
+                (snapshot_id,),
+            ).fetchone()
+            if existing is not None and existing["workspace_id"] != req.workspace_id:
+                raise PermissionError(
+                    f"Snapshot '{snapshot_id}' belongs to a different workspace."
+                )
             self._upsert_workspace_sync(conn, req.workspace_id, branch_name, timestamp)
             conn.execute(
                 """
@@ -255,7 +267,8 @@ class SQLiteLedger:
                 "SELECT DISTINCT branch_name FROM snapshots WHERE workspace_id = ? ORDER BY branch_name",
                 (workspace_id,),
             ).fetchall()
-            branches = sorted({"main", *(r["branch_name"] for r in branch_rows)})
+            found_branches = [str(r["branch_name"]) for r in branch_rows]
+            branches = sorted(set(found_branches)) if found_branches else ["main"]
 
             if branch_name:
                 rows = conn.execute(
@@ -320,18 +333,28 @@ class SQLiteLedger:
             metadata=metadata,
         )
 
-    def _get_snapshot_sync(self, snapshot_id: str) -> Optional[GraphSnapshot]:
+    def _get_snapshot_sync(
+        self, snapshot_id: str, workspace_id: Optional[str] = None
+    ) -> Optional[GraphSnapshot]:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM snapshots WHERE snapshot_id = ?",
-                (snapshot_id,),
-            ).fetchone()
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM snapshots WHERE snapshot_id = ? AND workspace_id = ?",
+                    (snapshot_id, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM snapshots WHERE snapshot_id = ?",
+                    (snapshot_id,),
+                ).fetchone()
             if row is None:
                 return None
             return self._row_to_snapshot(row)
 
-    async def get_snapshot(self, snapshot_id: str) -> Optional[GraphSnapshot]:
-        return await asyncio.to_thread(self._get_snapshot_sync, snapshot_id)
+    async def get_snapshot(
+        self, snapshot_id: str, workspace_id: Optional[str] = None
+    ) -> Optional[GraphSnapshot]:
+        return await asyncio.to_thread(self._get_snapshot_sync, snapshot_id, workspace_id)
 
     def _fork_snapshot_sync(
         self, snapshot_id: str, req: SnapshotForkRequest
@@ -358,17 +381,38 @@ class SQLiteLedger:
     ) -> Optional[GraphSnapshot]:
         return await asyncio.to_thread(self._fork_snapshot_sync, snapshot_id, req)
 
-    def _delete_snapshot_sync(self, snapshot_id: str) -> bool:
+    def _delete_snapshot_sync(
+        self, snapshot_id: str, workspace_id: Optional[str] = None
+    ) -> bool:
         with self._connect() as conn:
-            cursor = conn.execute(
-                "DELETE FROM snapshots WHERE snapshot_id = ?",
-                (snapshot_id,),
-            )
+            if workspace_id is not None:
+                cursor = conn.execute(
+                    "DELETE FROM snapshots WHERE snapshot_id = ? AND workspace_id = ?",
+                    (snapshot_id, workspace_id),
+                )
+            else:
+                cursor = conn.execute(
+                    "DELETE FROM snapshots WHERE snapshot_id = ?",
+                    (snapshot_id,),
+                )
+            if cursor.rowcount > 0:
+                if workspace_id is not None:
+                    conn.execute(
+                        "UPDATE snapshots SET parent_id = NULL WHERE parent_id = ? AND workspace_id = ?",
+                        (snapshot_id, workspace_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE snapshots SET parent_id = NULL WHERE parent_id = ?",
+                        (snapshot_id,),
+                    )
             conn.commit()
             return cursor.rowcount > 0
 
-    async def delete_snapshot(self, snapshot_id: str) -> bool:
-        return await asyncio.to_thread(self._delete_snapshot_sync, snapshot_id)
+    async def delete_snapshot(
+        self, snapshot_id: str, workspace_id: Optional[str] = None
+    ) -> bool:
+        return await asyncio.to_thread(self._delete_snapshot_sync, snapshot_id, workspace_id)
 
     def _get_active_branch_sync(self, conn: sqlite3.Connection, workspace_id: str) -> str:
         ws_row = conn.execute(
@@ -621,12 +665,24 @@ class SQLiteLedger:
 
         now = _utc_now_iso()
         with self._connect() as conn:
+            deleted_rows = conn.execute(
+                "SELECT snapshot_id FROM snapshots WHERE workspace_id = ? AND branch_name = ?",
+                (workspace_id, target),
+            ).fetchall()
+            deleted_ids = [str(r["snapshot_id"]) for r in deleted_rows]
             cursor = conn.execute(
                 "DELETE FROM snapshots WHERE workspace_id = ? AND branch_name = ?",
                 (workspace_id, target),
             )
             if cursor.rowcount == 0:
                 raise LookupError(f"Branch '{target}' not found.")
+
+            if deleted_ids:
+                placeholders = ",".join("?" for _ in deleted_ids)
+                conn.execute(
+                    f"UPDATE snapshots SET parent_id = NULL WHERE workspace_id = ? AND parent_id IN ({placeholders})",
+                    (workspace_id, *deleted_ids),
+                )
 
             active_branch = self._get_active_branch_sync(conn, workspace_id)
             if active_branch == target:
@@ -716,18 +772,28 @@ class SQLiteLedger:
     async def list_eval_suites(self, workspace_id: str = "ws_01") -> EvalSuiteListResponse:
         return await asyncio.to_thread(self._list_eval_suites_sync, workspace_id)
 
-    def _get_eval_suite_sync(self, suite_id: str) -> Optional[EvalSuite]:
+    def _get_eval_suite_sync(
+        self, suite_id: str, workspace_id: Optional[str] = None
+    ) -> Optional[EvalSuite]:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM eval_suites WHERE suite_id = ?",
-                (suite_id,),
-            ).fetchone()
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM eval_suites WHERE suite_id = ? AND workspace_id = ?",
+                    (suite_id, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM eval_suites WHERE suite_id = ?",
+                    (suite_id,),
+                ).fetchone()
             if row is None:
                 return None
             return self._row_to_eval_suite(row)
 
-    async def get_eval_suite(self, suite_id: str) -> Optional[EvalSuite]:
-        return await asyncio.to_thread(self._get_eval_suite_sync, suite_id)
+    async def get_eval_suite(
+        self, suite_id: str, workspace_id: Optional[str] = None
+    ) -> Optional[EvalSuite]:
+        return await asyncio.to_thread(self._get_eval_suite_sync, suite_id, workspace_id)
 
     def _create_eval_suite_sync(self, req: EvalSuiteCreateRequest) -> EvalSuite:
         suite_id = (req.suite_id or "").strip() or f"suite_{uuid.uuid4().hex[:8]}"
@@ -737,6 +803,14 @@ class SQLiteLedger:
         now = _utc_now_iso()
         cases_json = json.dumps([c.model_dump() for c in req.cases])
         with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT workspace_id FROM eval_suites WHERE suite_id = ?",
+                (suite_id,),
+            ).fetchone()
+            if existing is not None and existing["workspace_id"] != req.workspace_id:
+                raise PermissionError(
+                    f"Eval suite '{suite_id}' belongs to a different workspace."
+                )
             conn.execute(
                 """
                 INSERT INTO eval_suites (
@@ -775,9 +849,12 @@ class SQLiteLedger:
         return await asyncio.to_thread(self._create_eval_suite_sync, req)
 
     def _update_eval_suite_sync(
-        self, suite_id: str, req: EvalSuiteUpdateRequest
+        self,
+        suite_id: str,
+        req: EvalSuiteUpdateRequest,
+        workspace_id: Optional[str] = None,
     ) -> Optional[EvalSuite]:
-        existing = self._get_eval_suite_sync(suite_id)
+        existing = self._get_eval_suite_sync(suite_id, workspace_id=workspace_id)
         if existing is None:
             return None
         next_name = existing.name if req.name is None else req.name.strip()
@@ -813,21 +890,46 @@ class SQLiteLedger:
         )
 
     async def update_eval_suite(
-        self, suite_id: str, req: EvalSuiteUpdateRequest
+        self,
+        suite_id: str,
+        req: EvalSuiteUpdateRequest,
+        workspace_id: Optional[str] = None,
     ) -> Optional[EvalSuite]:
-        return await asyncio.to_thread(self._update_eval_suite_sync, suite_id, req)
+        return await asyncio.to_thread(
+            self._update_eval_suite_sync, suite_id, req, workspace_id
+        )
 
-    def _delete_eval_suite_sync(self, suite_id: str) -> bool:
+    def _delete_eval_suite_sync(
+        self, suite_id: str, workspace_id: Optional[str] = None
+    ) -> bool:
         with self._connect() as conn:
-            cursor = conn.execute(
-                "DELETE FROM eval_suites WHERE suite_id = ?",
-                (suite_id,),
-            )
+            if workspace_id is not None:
+                cursor = conn.execute(
+                    "DELETE FROM eval_suites WHERE suite_id = ? AND workspace_id = ?",
+                    (suite_id, workspace_id),
+                )
+                if cursor.rowcount > 0:
+                    conn.execute(
+                        "DELETE FROM eval_runs WHERE suite_id = ? AND workspace_id = ?",
+                        (suite_id, workspace_id),
+                    )
+            else:
+                cursor = conn.execute(
+                    "DELETE FROM eval_suites WHERE suite_id = ?",
+                    (suite_id,),
+                )
+                if cursor.rowcount > 0:
+                    conn.execute(
+                        "DELETE FROM eval_runs WHERE suite_id = ?",
+                        (suite_id,),
+                    )
             conn.commit()
             return cursor.rowcount > 0
 
-    async def delete_eval_suite(self, suite_id: str) -> bool:
-        return await asyncio.to_thread(self._delete_eval_suite_sync, suite_id)
+    async def delete_eval_suite(
+        self, suite_id: str, workspace_id: Optional[str] = None
+    ) -> bool:
+        return await asyncio.to_thread(self._delete_eval_suite_sync, suite_id, workspace_id)
 
     def _row_to_eval_run(self, row: sqlite3.Row) -> EvalRun:
         return EvalRun(
@@ -1021,27 +1123,47 @@ class SQLiteLedger:
             self._list_full_eval_runs_for_suite_sync, suite_id, limit
         )
 
-    def _get_eval_run_sync(self, run_id: str) -> Optional[EvalRun]:
+    def _get_eval_run_sync(
+        self, run_id: str, workspace_id: Optional[str] = None
+    ) -> Optional[EvalRun]:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM eval_runs WHERE run_id = ?",
-                (run_id,),
-            ).fetchone()
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM eval_runs WHERE run_id = ? AND workspace_id = ?",
+                    (run_id, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM eval_runs WHERE run_id = ?",
+                    (run_id,),
+                ).fetchone()
             if row is None:
                 return None
             return self._row_to_eval_run(row)
 
-    async def get_eval_run(self, run_id: str) -> Optional[EvalRun]:
-        return await asyncio.to_thread(self._get_eval_run_sync, run_id)
+    async def get_eval_run(
+        self, run_id: str, workspace_id: Optional[str] = None
+    ) -> Optional[EvalRun]:
+        return await asyncio.to_thread(self._get_eval_run_sync, run_id, workspace_id)
 
-    def _delete_eval_run_sync(self, run_id: str) -> bool:
+    def _delete_eval_run_sync(
+        self, run_id: str, workspace_id: Optional[str] = None
+    ) -> bool:
         with self._connect() as conn:
-            cursor = conn.execute(
-                "DELETE FROM eval_runs WHERE run_id = ?",
-                (run_id,),
-            )
+            if workspace_id is not None:
+                cursor = conn.execute(
+                    "DELETE FROM eval_runs WHERE run_id = ? AND workspace_id = ?",
+                    (run_id, workspace_id),
+                )
+            else:
+                cursor = conn.execute(
+                    "DELETE FROM eval_runs WHERE run_id = ?",
+                    (run_id,),
+                )
             conn.commit()
             return cursor.rowcount > 0
 
-    async def delete_eval_run(self, run_id: str) -> bool:
-        return await asyncio.to_thread(self._delete_eval_run_sync, run_id)
+    async def delete_eval_run(
+        self, run_id: str, workspace_id: Optional[str] = None
+    ) -> bool:
+        return await asyncio.to_thread(self._delete_eval_run_sync, run_id, workspace_id)

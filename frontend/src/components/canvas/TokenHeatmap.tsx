@@ -24,6 +24,7 @@ export const TokenHeatmap: React.FC<TokenHeatmapProps> = ({
   className = '',
 }) => {
   const storePalette = useGraphStore((s) => s.heatmapPalette);
+  const theme = useGraphStore((s) => s.theme);
   const activePalette = palette ?? storePalette;
   const containerPadding = compact
     ? 'p-2 text-[11px] leading-relaxed'
@@ -41,7 +42,7 @@ export const TokenHeatmap: React.FC<TokenHeatmapProps> = ({
             return <React.Fragment key={`lp-${item.index}-${idx}`}>{item.token}</React.Fragment>;
           }
 
-          const style = getLogprobTokenStyle(item.prob, activePalette);
+          const style = getLogprobTokenStyle(item.prob, activePalette, theme);
           const altsSummary =
             item.top_alternatives && item.top_alternatives.length > 0
               ? ` | alts: ${item.top_alternatives
@@ -89,7 +90,7 @@ export const TokenHeatmap: React.FC<TokenHeatmapProps> = ({
           return <React.Fragment key={`${item.start}-${idx}`}>{item.token}</React.Fragment>;
         }
 
-        const heatStyle = getPaletteTokenHeatStyle(item.score, activePalette);
+        const heatStyle = getPaletteTokenHeatStyle(item.score, activePalette, theme);
         const hasHeat = item.score >= 0.12;
 
         return (

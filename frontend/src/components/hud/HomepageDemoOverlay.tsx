@@ -681,7 +681,41 @@ export const HomepageDemoOverlay: React.FC<HomepageDemoOverlayProps> = ({
   const [exportDone, setExportDone] = useState(false);
 
   const elapsedRef = useRef(0);
+  const exportTimerRef = useRef<number | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
   elapsedRef.current = elapsedSec;
+
+  const stopActiveExport = useCallback(() => {
+    if (exportTimerRef.current !== null) {
+      window.clearTimeout(exportTimerRef.current);
+      exportTimerRef.current = null;
+    }
+    const rec = recorderRef.current;
+    recorderRef.current = null;
+    if (rec && rec.state !== 'inactive') {
+      rec.onstop = null;
+      rec.stop();
+    }
+    setIsExporting(false);
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      stopActiveExport();
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      stopActiveExport();
+    };
+  }, [isOpen, onClose, stopActiveExport]);
 
   const activeChapterIdx = (() => {
     let acc = 0;
@@ -732,6 +766,7 @@ export const HomepageDemoOverlay: React.FC<HomepageDemoOverlayProps> = ({
   const handleExportVideo = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas || typeof MediaRecorder === 'undefined' || !canvas.captureStream) return;
+    stopActiveExport();
     setIsExporting(true);
     setExportDone(false);
     elapsedRef.current = 0;
@@ -744,30 +779,39 @@ export const HomepageDemoOverlay: React.FC<HomepageDemoOverlayProps> = ({
         ? 'video/webm;codecs=vp9'
         : 'video/webm';
       const recorder = new MediaRecorder(stream, { mimeType });
+      recorderRef.current = recorder;
       const chunks: BlobPart[] = [];
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunks.push(e.data);
       };
+      recorder.onerror = () => {
+        stopActiveExport();
+      };
       recorder.onstop = () => {
+        if (exportTimerRef.current !== null) {
+          window.clearTimeout(exportTimerRef.current);
+          exportTimerRef.current = null;
+        }
+        recorderRef.current = null;
         const blob = new Blob(chunks, { type: 'video/webm' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
         a.download = 'loom-context-canvas-demo.webm';
         a.click();
-        URL.revokeObjectURL(url);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         setIsExporting(false);
         setExportDone(true);
-        setTimeout(() => setExportDone(false), 3500);
+        window.setTimeout(() => setExportDone(false), 3500);
       };
       recorder.start();
-      setTimeout(() => {
+      exportTimerRef.current = window.setTimeout(() => {
         if (recorder.state !== 'inactive') recorder.stop();
-      }, 14000);
+      }, TOTAL_DURATION_SEC * 1000);
     } catch {
-      setIsExporting(false);
+      stopActiveExport();
     }
-  }, []);
+  }, [stopActiveExport]);
 
   if (!isOpen) return null;
 
@@ -898,7 +942,7 @@ export const HomepageDemoOverlay: React.FC<HomepageDemoOverlayProps> = ({
                 type="button"
                 onClick={handleExportVideo}
                 disabled={isExporting}
-                title="Record and download a 14-second .webm demo clip directly from your browser"
+                title="Record and download the full 35-second .webm demo clip directly from your browser"
                 className={`flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-mono transition-colors disabled:opacity-50 ${
                   isLight
                     ? 'border border-black text-black hover:bg-black hover:text-white'
@@ -912,7 +956,7 @@ export const HomepageDemoOverlay: React.FC<HomepageDemoOverlayProps> = ({
                 )}
                 <span>
                   {isExporting
-                    ? 'Recording 14s clip...'
+                    ? `Recording ${TOTAL_DURATION_SEC}s clip...`
                     : exportDone
                     ? 'Downloaded .webm!'
                     : 'Export .webm Clip'}
@@ -1041,6 +1085,14 @@ export const LiveInteractiveTourHud: React.FC<{
   const [stepIdx, setStepIdx] = useState(0);
   const theme = useGraphStore((s) => s.theme);
   const isLight = theme === 'light';
+  const savedStateRef = useRef<{
+    nodes: ReturnType<typeof useGraphStore.getState>['nodes'];
+    edges: ReturnType<typeof useGraphStore.getState>['edges'];
+    theme: 'dark' | 'light';
+    viewMode: '2d' | '3d';
+    totalTokens: number;
+    isDirty: boolean;
+  } | null>(null);
 
   const steps: LiveTourStep[] = React.useMemo(
     () => [
@@ -1137,7 +1189,19 @@ export const LiveInteractiveTourHud: React.FC<{
   useEffect(() => {
     if (!active) {
       setStepIdx(0);
+      savedStateRef.current = null;
       return;
+    }
+    if (!savedStateRef.current) {
+      const s = useGraphStore.getState();
+      savedStateRef.current = {
+        nodes: s.nodes.map((n) => ({ ...n, data: { ...n.data } })),
+        edges: s.edges.map((e) => ({ ...e, data: e.data ? { ...e.data } : undefined })),
+        theme: s.theme,
+        viewMode: s.viewMode,
+        totalTokens: s.totalTokens,
+        isDirty: s.isDirty,
+      };
     }
     steps[stepIdx]?.action();
   }, [active, stepIdx, steps]);
@@ -1148,7 +1212,20 @@ export const LiveInteractiveTourHud: React.FC<{
 
   const finishTour = () => {
     const s = useGraphStore.getState();
-    s.setViewMode('2d');
+    const prev = savedStateRef.current;
+    savedStateRef.current = null;
+    if (prev) {
+      useGraphStore.setState({
+        nodes: prev.nodes,
+        edges: prev.edges,
+        totalTokens: prev.totalTokens,
+        isDirty: prev.isDirty,
+        viewMode: prev.viewMode,
+      });
+      s.setTheme(prev.theme);
+    } else {
+      s.setViewMode('2d');
+    }
     s.setEvalOpen(false);
     s.setLedgerOpen(false);
     s.setTimelineOpen(false);

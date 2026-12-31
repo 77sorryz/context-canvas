@@ -251,7 +251,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({ onOpenDemo }) => {
             <button
               type="button"
               disabled={pastCount === 0}
-              onClick={() => useGraphStore.temporal.getState().undo()}
+              onClick={() => useGraphStore.getState().undoGraph()}
               aria-label="Undo graph change"
               className="p-1 disabled:opacity-25 hover:bg-black hover:text-white transition-colors"
             >
@@ -260,7 +260,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({ onOpenDemo }) => {
             <button
               type="button"
               disabled={futureCount === 0}
-              onClick={() => useGraphStore.temporal.getState().redo()}
+              onClick={() => useGraphStore.getState().redoGraph()}
               aria-label="Redo graph change"
               className="p-1 disabled:opacity-25 hover:bg-black hover:text-white transition-colors"
             >
@@ -512,7 +512,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({ onOpenDemo }) => {
           <button
             type="button"
             disabled={pastCount === 0}
-            onClick={() => useGraphStore.temporal.getState().undo()}
+            onClick={() => useGraphStore.getState().undoGraph()}
             aria-label="Undo graph change"
             title={`Undo (Cmd/Ctrl+Z) · ${pastCount} steps`}
             className="p-1.5 rounded-lg text-slate-300 hover:bg-white/10 disabled:opacity-30 transition-colors"
@@ -522,7 +522,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({ onOpenDemo }) => {
           <button
             type="button"
             disabled={futureCount === 0}
-            onClick={() => useGraphStore.temporal.getState().redo()}
+            onClick={() => useGraphStore.getState().redoGraph()}
             aria-label="Redo graph change"
             title={`Redo (Cmd/Ctrl+Shift+Z) · ${futureCount} steps`}
             className="p-1.5 rounded-lg text-slate-300 hover:bg-white/10 disabled:opacity-30 transition-colors"

@@ -15,6 +15,9 @@ export const GlowingEdge: React.FC<EdgeProps> = ({
 }) => {
   const theme = useGraphStore((s) => s.theme);
   const isLight = theme === 'light';
+  const reduceMotion =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
 
   const [edgePath, labelX, labelY] = getBezierPath({
     sourceX,
@@ -81,7 +84,7 @@ export const GlowingEdge: React.FC<EdgeProps> = ({
             className="loom-edge-flow pointer-events-none"
           />
         )}
-        {!isSubdued && (
+        {!isSubdued && !reduceMotion && (
           <rect width={6} height={6} x={-3} y={-3} fill={strokeColor} className="pointer-events-none">
             <animateMotion dur={pulseDuration} repeatCount="indefinite" path={edgePath} />
           </rect>
@@ -183,7 +186,7 @@ export const GlowingEdge: React.FC<EdgeProps> = ({
         />
       )}
 
-      {!isSubdued && (
+      {!isSubdued && !reduceMotion && (
         <circle
           r={attributionScore !== null && attributionScore > 0.75 ? 3.2 : 2.5}
           fill="#FFFFFF"

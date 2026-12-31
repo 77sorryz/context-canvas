@@ -65,6 +65,7 @@ interface SpatialNode3DProps {
   position: [number, number, number];
   isSelected: boolean;
   palette: HeatmapPalette;
+  isLight: boolean;
   onSelect: () => void;
 }
 
@@ -73,6 +74,7 @@ const SpatialNode3D: React.FC<SpatialNode3DProps> = ({
   position,
   isSelected,
   palette,
+  isLight,
   onSelect,
 }) => {
   const accent = NODE_ACCENTS[node.type ?? 'context_chunk'] ?? '#94A3B8';
@@ -127,12 +129,18 @@ const SpatialNode3D: React.FC<SpatialNode3DProps> = ({
         <button
           type="button"
           onClick={onSelect}
-          className={`w-[228px] text-left rounded-xl p-2.5 backdrop-blur-xl border transition-all select-none ${
-            isMuted
-              ? 'bg-slate-950/80 border-slate-700/50 opacity-50 grayscale'
+          className={`w-[228px] text-left p-2.5 transition-all select-none ${
+            isLight
+              ? isMuted
+                ? 'bg-white border-2 border-black/40 opacity-50 grayscale text-black font-mono'
+                : isSelected
+                ? 'bg-white border-2 border-black shadow-[5px_5px_0px_#000000] text-black font-mono'
+                : 'bg-white border-2 border-black shadow-[3px_3px_0px_#000000] text-black font-mono'
+              : isMuted
+              ? 'rounded-xl backdrop-blur-xl border bg-slate-950/80 border-slate-700/50 opacity-50 grayscale'
               : isSelected
-              ? 'bg-[#0F1523]/92 border-cyan-400/70 shadow-[0_0_24px_rgba(0,240,255,0.28)]'
-              : 'bg-[#0D111C]/86 border-white/15 hover:border-white/30 shadow-[0_12px_28px_rgba(0,0,0,0.65)]'
+              ? 'rounded-xl backdrop-blur-xl border bg-[#0F1523]/92 border-cyan-400/70 shadow-[0_0_24px_rgba(0,240,255,0.28)]'
+              : 'rounded-xl backdrop-blur-xl border bg-[#0D111C]/86 border-white/15 hover:border-white/30 shadow-[0_12px_28px_rgba(0,0,0,0.65)]'
           }`}
         >
           <div className="flex items-center justify-between gap-1.5 mb-1">
@@ -307,6 +315,7 @@ const SpatialSceneContent: React.FC = () => {
             position={pos}
             isSelected={selectedNodeId === node.id}
             palette={heatmapPalette}
+            isLight={isLight}
             onSelect={() => setSelectedNodeId(node.id)}
           />
         );
@@ -326,9 +335,11 @@ const SpatialSceneContent: React.FC = () => {
 export const SpatialScene3D: React.FC = () => {
   const heatmapPalette = useGraphStore((s) => s.heatmapPalette);
   const radixTree = useGraphStore((s) => s.radixTree);
+  const theme = useGraphStore((s) => s.theme);
+  const isLight = theme === 'light';
 
   return (
-    <div className="relative w-full h-full bg-[#08090D]">
+    <div className={`relative w-full h-full ${isLight ? 'bg-white' : 'bg-[#08090D]'}`}>
       <Canvas
         camera={{ position: [0, 0.7, 11.8], fov: 46 }}
         dpr={[1, 2]}

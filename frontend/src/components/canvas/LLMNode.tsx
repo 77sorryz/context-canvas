@@ -288,6 +288,8 @@ export const LLMNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <button
               type="button"
               onClick={() => void forkNode(id)}
+              aria-label="Fork Branch and Compare"
+              title="Fork Branch & Spawn A/B Diff Node"
               className="nodrag flex items-center justify-center p-1.5 border-[1.5px] border-black text-black hover:bg-black hover:text-white transition-colors"
             >
               <GitFork className="w-3.5 h-3.5" />

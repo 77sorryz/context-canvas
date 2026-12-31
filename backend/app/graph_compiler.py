@@ -91,17 +91,27 @@ class DAGCompiler:
         Handles cycles gracefully by falling back to remaining nodes.
         """
         adj, in_degree = self._build_adjacency_and_in_degree()
-        queue = deque([node_id for node_id, deg in in_degree.items() if deg == 0])
+        initial_roots = sorted(
+            (node_id for node_id, deg in in_degree.items() if deg == 0),
+            key=lambda nid: (self.node_map[nid].position.y, self.node_map[nid].position.x, nid),
+        )
+        queue = deque(initial_roots)
         sorted_ids: List[str] = []
 
         while queue:
             curr = queue.popleft()
             sorted_ids.append(curr)
 
+            ready_neighbors: List[str] = []
             for neighbor in adj[curr]:
                 in_degree[neighbor] -= 1
                 if in_degree[neighbor] == 0:
-                    queue.append(neighbor)
+                    ready_neighbors.append(neighbor)
+            for neighbor in sorted(
+                ready_neighbors,
+                key=lambda nid: (self.node_map[nid].position.y, self.node_map[nid].position.x, nid),
+            ):
+                queue.append(neighbor)
 
         # If cyclic or disconnected, append any remaining nodes to prevent dropouts
         for node_id in self.node_map:
@@ -132,20 +142,28 @@ class DAGCompiler:
             data = node.data
             ntype = node.type
             is_muted = bool(data.get("muted", False))
-            content = data.get("content", "")
-            title = data.get("title", ntype)
+            raw_content = data.get("content", "")
+            content = raw_content if isinstance(raw_content, str) else str(raw_content or "")
+            raw_title = data.get("title", ntype)
+            title = raw_title if isinstance(raw_title, str) and raw_title else ntype
 
             if ntype in (NodeType.LLM_RUNNER, "llm_runner"):
-                target_llm_id = node.id
+                if target_llm_id is None:
+                    target_llm_id = node.id
                 continue
 
             if ntype in (NodeType.DIFF_FORK, "diff_fork"):
                 continue
 
-            # Auto-calculate token count if missing or zero
-            token_count = data.get("token_count", 0)
-            if not token_count and content:
+            # Auto-calculate token count if missing, invalid, or non-positive
+            raw_tok = data.get("token_count", 0)
+            try:
+                token_count = int(raw_tok) if raw_tok is not None else 0
+            except (TypeError, ValueError):
+                token_count = 0
+            if token_count <= 0 and content:
                 token_count = estimate_token_count(content)
+            token_count = max(0, token_count)
 
             detail = NodeCompilationDetail(
                 id=node.id,

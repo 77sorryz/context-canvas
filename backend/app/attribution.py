@@ -359,13 +359,14 @@ async def compute_leave_one_out_attribution(
             )
         )
 
-    if completion_outcomes and all(m == "ollama" for m, _ in completion_outcomes):
-        inference_mode: InferenceMode = "ollama"
+    live_modes = [m for m, _ in completion_outcomes if m != "fallback"]
+    if completion_outcomes and len(live_modes) == len(completion_outcomes):
+        inference_mode: InferenceMode = live_modes[0]
         fallback_reason: Optional[str] = None
     else:
         inference_mode = "fallback"
         fallback_reason = next(
-            (r for m, r in completion_outcomes if m != "ollama" and r),
+            (r for m, r in completion_outcomes if m == "fallback" and r),
             None,
         )
 

@@ -142,13 +142,11 @@ export interface BranchCompilation {
   target_id: string;
   target_title: string;
   assembled_prompt: string;
-  total_context_tokens: intOrNumber;
+  total_context_tokens: number;
   budget_usage_percent: number;
   nodes_included: NodeCompilationDetail[];
   nodes_muted: NodeCompilationDetail[];
 }
-
-type intOrNumber = number;
 
 export interface CompileResult {
   assembled_prompt: string;
@@ -386,10 +384,6 @@ export interface AttributionRequest {
   model?: string | null;
   temperature?: number | null;
   top_p?: number | null;
-  logprobs?: boolean;
-  top_logprobs?: number;
-  branch_id?: string;
-  parent_kv_cache_id?: string | null;
 }
 
 export interface BranchSummary {

@@ -88,7 +88,7 @@ class LLMRunnerData(BaseModel):
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     top_p: float = Field(default=0.9, ge=0.0, le=1.0)
     total_context_tokens: int = 0
-    max_context_limit: int = 8192
+    max_context_limit: int = Field(default=8192, ge=1, le=2_000_000)
     output: Optional[str] = None
     metrics: LLMMetrics = Field(default_factory=LLMMetrics)
     is_streaming: bool = False
@@ -154,7 +154,7 @@ class CompileRequest(BaseModel):
     workspace_id: str = "ws_01"
     nodes: List[CanvasNode]
     edges: List[CanvasEdge]
-    max_context_limit: int = 8192
+    max_context_limit: int = Field(default=8192, ge=1, le=2_000_000)
     target_id: Optional[str] = None
 
 
@@ -189,8 +189,8 @@ class CompileResponse(BaseModel):
 
 
 class DiffRequest(BaseModel):
-    branch_a_text: str = ""
-    branch_b_text: str = ""
+    branch_a_text: str = Field(default="", max_length=200_000)
+    branch_b_text: str = Field(default="", max_length=200_000)
     branch_a_label: str = "Branch A"
     branch_b_label: str = "Branch B"
     mode: str = "word"  # "word" | "line"
@@ -260,7 +260,7 @@ class SnapshotDiffRequest(BaseModel):
     target_snapshot_id: Optional[str] = None
     target_nodes: Optional[List[CanvasNode]] = None
     target_edges: Optional[List[CanvasEdge]] = None
-    max_context_limit: int = 8192
+    max_context_limit: int = Field(default=8192, ge=1, le=2_000_000)
 
 
 class SnapshotDiffResponse(BaseModel):
@@ -337,8 +337,8 @@ class InferenceStreamRequest(BaseModel):
     target_id: Optional[str] = None
     nodes: List[CanvasNode] = Field(default_factory=list)
     edges: List[CanvasEdge] = Field(default_factory=list)
-    max_context_limit: int = 8192
-    prompt: Optional[str] = None
+    max_context_limit: int = Field(default=8192, ge=1, le=2_000_000)
+    prompt: Optional[str] = Field(default=None, max_length=200_000)
     model: Optional[str] = None
     temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
     top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -353,7 +353,7 @@ class AttributionRequest(BaseModel):
     target_id: Optional[str] = None
     nodes: List[CanvasNode]
     edges: List[CanvasEdge]
-    max_context_limit: int = 8192
+    max_context_limit: int = Field(default=8192, ge=1, le=2_000_000)
     baseline_output: Optional[str] = None
     model: Optional[str] = None
     temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
@@ -403,7 +403,7 @@ class EvalAssertion(BaseModel):
     id: str
     type: AssertionType
     label: str = ""
-    value: Optional[str] = None
+    value: Optional[str] = Field(default=None, max_length=2_000)
     threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     weight: float = Field(default=1.0, gt=0.0)
     case_sensitive: bool = False
@@ -510,7 +510,7 @@ class EvalRunRequest(BaseModel):
     live_nodes: Optional[List[CanvasNode]] = None
     live_edges: Optional[List[CanvasEdge]] = None
     target_runner_id: Optional[str] = None
-    max_context_limit: int = 8192
+    max_context_limit: int = Field(default=8192, ge=1, le=2_000_000)
     model: Optional[str] = None
     temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
     top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -710,7 +710,7 @@ class RadixTreeResponse(BaseModel):
 
 
 class RadixInsertRequest(BaseModel):
-    text: str
+    text: str = Field(max_length=200_000)
     branch_id: str = "main"
     model: str = "llama3.2:1b"
     label: Optional[str] = None

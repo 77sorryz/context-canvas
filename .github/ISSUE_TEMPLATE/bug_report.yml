@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a bug, rendering defect, or incorrect backend result in Loom
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please include enough detail so we can reproduce it cleanly.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Canvas / 2D React Flow
+        - 3D Spatial View
+        - Light / Dark Theme
+        - QuickAskBar / File Attachments
+        - Backend Compiler / Attribution / Diff
+        - Evals / Ledger / Time-Travel
+        - Inference Providers (Gemini / Groq / Ollama / Fallback)
+        - Docker / Deploy / CI
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Loom
+        2. Switch to Light Mode
+        3. Click ...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "e.g. macOS, Chrome 131, Node 22, Python 3.12, Docker or local dev"

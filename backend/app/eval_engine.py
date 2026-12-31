@@ -40,6 +40,17 @@ from app.schemas import (
 
 _FENCED_JSON_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n```\s*$", re.DOTALL | re.IGNORECASE)
 _SCORE_EPSILON = 0.01
+_MAX_REGEX_LENGTH = 256
+# Reject obvious nested-quantifier ReDoS patterns such as `(a+)+`, `(.*)*`, `(\w+){2,}`
+_NESTED_QUANTIFIER_RE = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d+,)")
+
+
+def _check_safe_regex(pattern: str) -> Optional[str]:
+    if len(pattern) > _MAX_REGEX_LENGTH:
+        return f"Regex pattern exceeds maximum length of {_MAX_REGEX_LENGTH} characters."
+    if _NESTED_QUANTIFIER_RE.search(pattern):
+        return "Regex pattern rejected due to nested quantifiers (potential ReDoS)."
+    return None
 
 
 def _utc_now_iso() -> str:
@@ -249,6 +260,19 @@ def evaluate_assertion(
                 actual="no match",
                 expected="",
                 message="Regex pattern is empty.",
+                weight=assertion.weight,
+            )
+        safety_error = _check_safe_regex(val)
+        if safety_error is not None:
+            return EvalAssertionResult(
+                assertion_id=assertion.id,
+                type=a_type,
+                label=label,
+                passed=False,
+                score=0.0,
+                actual="unsafe regex",
+                expected=val[:80],
+                message=safety_error,
                 weight=assertion.weight,
             )
         flags = 0 if assertion.case_sensitive else re.IGNORECASE
@@ -555,11 +579,13 @@ async def run_eval_matrix(
     results: List[EvalCaseResult] = []
     target_summaries: List[EvalTargetSummary] = []
     any_fallback = False
+    overall_live_modes: List[InferenceMode] = []
 
     for target in targets:
         nodes, edges, resolved_snap_id, resolved_branch_name = target_graphs[target.id]
         target_results: List[EvalCaseResult] = []
         target_any_fallback = False
+        target_live_modes: List[InferenceMode] = []
 
         for case in suite.cases:
             case_nodes, case_edges = apply_prompt_override(
@@ -609,6 +635,9 @@ async def run_eval_matrix(
             if mode == "fallback":
                 any_fallback = True
                 target_any_fallback = True
+            else:
+                target_live_modes.append(mode)
+                overall_live_modes.append(mode)
 
             completion_tokens = estimate_token_count(output)
             ref_sim: Optional[float] = None
@@ -649,7 +678,11 @@ async def run_eval_matrix(
 
         t_total = len(target_results)
         t_passed = sum(1 for r in target_results if r.passed)
-        t_mode: InferenceMode = "fallback" if target_any_fallback or t_total == 0 else "ollama"
+        t_mode: InferenceMode = (
+            "fallback"
+            if target_any_fallback or t_total == 0
+            else (target_live_modes[0] if target_live_modes else "ollama")
+        )
         target_summaries.append(
             EvalTargetSummary(
                 target_id=target.id,
@@ -678,7 +711,11 @@ async def run_eval_matrix(
 
     total_cells = len(results)
     passed_count = sum(1 for r in results if r.passed)
-    overall_mode: InferenceMode = "fallback" if any_fallback or total_cells == 0 else "ollama"
+    overall_mode: InferenceMode = (
+        "fallback"
+        if any_fallback or total_cells == 0
+        else (overall_live_modes[0] if overall_live_modes else "ollama")
+    )
 
     return EvalRun(
         run_id=run_id,
@@ -901,17 +938,28 @@ def validate_eval_suite(
                         )
                     )
                 else:
-                    try:
-                        re.compile(pattern)
-                    except re.error as exc:
+                    safety_error = _check_safe_regex(pattern)
+                    if safety_error is not None:
                         issues.append(
                             EvalValidationIssue(
                                 severity="error",
                                 case_id=tc.id,
                                 assertion_id=a.id,
-                                message=f"Invalid regex '{pattern}': {exc}",
+                                message=safety_error,
                             )
                         )
+                    else:
+                        try:
+                            re.compile(pattern)
+                        except re.error as exc:
+                            issues.append(
+                                EvalValidationIssue(
+                                    severity="error",
+                                    case_id=tc.id,
+                                    assertion_id=a.id,
+                                    message=f"Invalid regex '{pattern}': {exc}",
+                                )
+                            )
             elif a.type in ("max_tokens", "min_tokens"):
                 parsed = _parse_int_threshold(a.value)
                 if parsed is None or parsed < 0:

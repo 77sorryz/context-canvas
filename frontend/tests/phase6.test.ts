@@ -31,6 +31,13 @@ describe('Phase 6 D3 colorScales & hallucination pruning helpers', () => {
 
     const style = getPaletteTokenHeatStyle(0.85, 'inferno');
     assert.ok(String(style.backgroundColor).startsWith('rgba('));
+
+    const lightHeat = getPaletteTokenHeatStyle(0.85, 'inferno', 'light');
+    assert.equal(lightHeat.color, '#0F172A');
+    const lightLp = getLogprobTokenStyle(0.2, 'inferno', 'light');
+    assert.equal(lightLp.color, '#881337');
+    const lightLpSafe = getLogprobTokenStyle(0.9, 'inferno', 'light');
+    assert.equal(lightLpSafe.color, '#064E3B');
   });
 
   it('flags low-probability tokens as hallucination risks and prunes them cleanly', () => {
@@ -221,5 +228,101 @@ describe('Phase 6 SSE logprobs, Zundo undo/redo & Radix KV-cache store actions',
 
     await useGraphStore.getState().clearRadixCache();
     assert.equal(useGraphStore.getState().radixTree?.stats.total_nodes, 1);
+  });
+
+  it('preserves time-travel working buffer when loadSnapshot or checkoutBranch fails', async () => {
+    const liveNodes = useGraphStore.getState().nodes;
+    const liveBuffer = {
+      nodes: liveNodes,
+      edges: useGraphStore.getState().edges,
+      totalTokens: 98,
+      activeBranch: 'main',
+      activeSnapshotId: 'snap_004',
+      isDirty: true,
+      compileResult: null,
+      lastAttributionResult: null,
+      activeInferenceMode: null,
+      lastFallbackReason: null,
+    };
+    useGraphStore.setState({
+      isTimeTraveling: true,
+      timeTravelSnapshotId: 'snap_001',
+      liveWorkingBuffer: liveBuffer,
+    });
+
+    globalThis.fetch = async () => new Response('boom', { status: 500 });
+
+    await useGraphStore.getState().loadSnapshot('snap_missing');
+    assert.equal(useGraphStore.getState().isTimeTraveling, true);
+    assert.equal(useGraphStore.getState().liveWorkingBuffer?.activeSnapshotId, 'snap_004');
+    assert.ok(useGraphStore.getState().ledgerError);
+
+    await useGraphStore.getState().checkoutBranch('branch_missing');
+    assert.equal(useGraphStore.getState().isTimeTraveling, true);
+    assert.equal(useGraphStore.getState().liveWorkingBuffer?.activeSnapshotId, 'snap_004');
+
+    useGraphStore.setState({
+      isTimeTraveling: false,
+      timeTravelSnapshotId: null,
+      liveWorkingBuffer: null,
+      ledgerError: null,
+    });
+  });
+
+  it('recomputes totalTokens on undoGraph, blocks self-loop/duplicate edges, staggers diff nodes, and encodes eval URLs', async () => {
+    const initialTokens = useGraphStore.getState().totalTokens;
+    const initialEdges = useGraphStore.getState().edges.length;
+    useGraphStore.getState().addNode('context_chunk');
+    assert.ok(useGraphStore.getState().totalTokens > initialTokens);
+
+    useGraphStore.getState().undoGraph();
+    assert.equal(useGraphStore.getState().totalTokens, initialTokens);
+    assert.equal(useGraphStore.getState().isDirty, true);
+
+    // Self-loop and duplicate edges rejected
+    useGraphStore.getState().onConnect({ source: 'node_sys_1', target: 'node_sys_1', sourceHandle: null, targetHandle: null });
+    assert.equal(useGraphStore.getState().edges.length, initialEdges);
+    useGraphStore.getState().onConnect({ source: 'node_sys_1', target: 'node_llm_1', sourceHandle: null, targetHandle: null });
+    assert.equal(useGraphStore.getState().edges.length, initialEdges);
+
+    // Staggered diff node placement
+    const stubDiff = {
+      base_snapshot_id: 'a',
+      target_snapshot_id: 'b',
+      base_tokens: 1,
+      target_tokens: 1,
+      token_delta: 0,
+      added_nodes: [],
+      removed_nodes: [],
+      modified_nodes: [],
+      edges_added: 0,
+      edges_removed: 0,
+      prompt_diff: {
+        semantic_similarity: 1,
+        sequence_similarity: 1,
+        cosine_similarity: 1,
+        bigram_similarity: 1,
+        branch_a_tokens: 1,
+        branch_b_tokens: 1,
+        token_delta: 0,
+        added_terms: [],
+        removed_terms: [],
+        hunks: [],
+      },
+    };
+    useGraphStore.getState().spawnDiffNodeFromSnapshot(stubDiff, 'a', 'a');
+    useGraphStore.getState().spawnDiffNodeFromSnapshot(stubDiff, 'b', 'b');
+    const diffNodes = useGraphStore.getState().nodes.filter((n) => n.type === 'diff_fork');
+    assert.equal(diffNodes.length, 2);
+    assert.notEqual(diffNodes[0].position.x, diffNodes[1].position.x);
+
+    // Eval URLs encode special characters
+    const capturedUrls: string[] = [];
+    globalThis.fetch = async (input) => {
+      capturedUrls.push(String(input));
+      return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+    };
+    await useGraphStore.getState().deleteEvalSuite('suite/a b');
+    assert.ok(capturedUrls[0].includes('suite%2Fa%20b'));
   });
 });

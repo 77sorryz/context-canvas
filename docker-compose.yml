@@ -1,0 +1,24 @@
+services:
+  loom:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: "8000"
+      LOOM_DB_PATH: /app/backend/data/loom_ledger.db
+      # Leave blank for same-origin serving; set comma-separated origins for separate dev servers.
+      LOOM_ALLOWED_ORIGINS: ${LOOM_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_DEFAULT_MODEL: ${GEMINI_DEFAULT_MODEL:-gemini-2.5-flash}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_DEFAULT_MODEL: ${GROQ_DEFAULT_MODEL:-llama-3.3-70b-versatile}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      LOOM_MOCK_TOKEN_DELAY_MS: ${LOOM_MOCK_TOKEN_DELAY_MS:-12}
+    volumes:
+      - loom_data:/app/backend/data
+    restart: unless-stopped
+
+volumes:
+  loom_data:

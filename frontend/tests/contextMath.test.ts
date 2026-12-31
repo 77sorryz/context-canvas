@@ -96,4 +96,13 @@ describe('contextMath helpers', () => {
     const missing = resolveDiffInputs('diff_missing', nodes, edges, compileResult, 'output');
     assert.deepEqual(missing, { branchA: null, branchB: null });
   });
+
+  it('uses linear-memory fallback for oversized diffs without crashing', () => {
+    const bigA = `${'alpha '.repeat(350)}OLD_TOKEN ${'omega '.repeat(350)}`;
+    const bigB = `${'alpha '.repeat(350)}NEW_TOKEN ${'omega '.repeat(350)}`;
+    const res = computeLocalDiff(bigA, bigB, 'word');
+    assert.ok(res.hunks.some((h) => h.type === 'delete' && h.text.includes('OLD_TOKEN')));
+    assert.ok(res.hunks.some((h) => h.type === 'insert' && h.text.includes('NEW_TOKEN')));
+    assert.ok(res.semantic_similarity > 0.9 && res.semantic_similarity < 1);
+  });
 });

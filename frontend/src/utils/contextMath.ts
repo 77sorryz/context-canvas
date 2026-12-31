@@ -31,6 +31,44 @@ export function computeLocalDiff(
 
   const m = tokensA.length;
   const n = tokensB.length;
+  if (m * n > 250_000) {
+    // Guard browser memory on very large inputs using linear-memory prefix/suffix diff
+    let prefix = 0;
+    while (prefix < m && prefix < n && tokensA[prefix] === tokensB[prefix]) prefix++;
+    let suffix = 0;
+    while (
+      suffix < m - prefix &&
+      suffix < n - prefix &&
+      tokensA[m - 1 - suffix] === tokensB[n - 1 - suffix]
+    ) {
+      suffix++;
+    }
+    const hunks: DiffHunk[] = [];
+    const eqPre = tokensA.slice(0, prefix).join('');
+    const delMid = tokensA.slice(prefix, m - suffix).join('');
+    const insMid = tokensB.slice(prefix, n - suffix).join('');
+    const eqSuf = tokensA.slice(m - suffix).join('');
+    if (eqPre) hunks.push({ type: 'equal', text: eqPre });
+    if (delMid) hunks.push({ type: 'delete', text: delMid });
+    if (insMid) hunks.push({ type: 'insert', text: insMid });
+    if (eqSuf) hunks.push({ type: 'equal', text: eqSuf });
+    const matchedApprox = prefix + suffix;
+    const seqApprox = m + n > 0 ? (2 * matchedApprox) / (m + n) : 1;
+    const tokA = estimateTokenCount(textA);
+    const tokB = estimateTokenCount(textB);
+    return {
+      semantic_similarity: Number(seqApprox.toFixed(4)),
+      sequence_similarity: Number(seqApprox.toFixed(4)),
+      cosine_similarity: Number(seqApprox.toFixed(4)),
+      bigram_similarity: Number(seqApprox.toFixed(4)),
+      branch_a_tokens: tokA,
+      branch_b_tokens: tokB,
+      token_delta: tokB - tokA,
+      added_terms: [],
+      removed_terms: [],
+      hunks,
+    };
+  }
   const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
 
   for (let i = m - 1; i >= 0; i--) {

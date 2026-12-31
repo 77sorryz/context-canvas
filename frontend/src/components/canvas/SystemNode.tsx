@@ -53,9 +53,13 @@ export const SystemNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <div className="text-[9px] font-mono uppercase tracking-[0.14em] text-emerald-400/80">
               System Persona
             </div>
-            <div className="text-[13px] font-display font-semibold text-slate-100 truncate">
-              {title}
-            </div>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => updateNodeData(id, { title: e.target.value })}
+              aria-label="System persona title"
+              className="nodrag bg-transparent text-[13px] font-display font-semibold text-slate-100 truncate max-w-[165px] focus:outline-none focus:text-emerald-200 border-b border-transparent focus:border-emerald-400/50 transition-colors"
+            />
           </div>
         </div>
 

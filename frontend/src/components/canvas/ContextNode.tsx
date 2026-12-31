@@ -72,9 +72,13 @@ export const ContextNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <div className="text-[9px] font-mono uppercase tracking-[0.14em] text-amber-400/80">
               {isMuted ? 'Muted Context' : 'Context Chunk'}
             </div>
-            <div className="text-[13px] font-display font-semibold text-slate-100 truncate">
-              {title}
-            </div>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => updateNodeData(id, { title: e.target.value })}
+              aria-label="Context chunk title"
+              className="nodrag bg-transparent text-[13px] font-display font-semibold text-slate-100 truncate max-w-[155px] focus:outline-none focus:text-amber-200 border-b border-transparent focus:border-amber-400/50 transition-colors"
+            />
           </div>
         </div>
 
