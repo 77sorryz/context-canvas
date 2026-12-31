@@ -35,7 +35,7 @@ function rgbToHex(r: number, g: number, b: number): string {
 }
 
 /**
- * Perceptual color mapping for attention scores [0, 1] using d3-scale & d3-interpolate.
+ * Perceptual color mapping for attention scores [0, 1] using d3-scale & d3-scale-chromatic.
  * Shifts Inferno slightly away from pure black so low-to-mid tokens remain legible on obsidian glass.
  */
 export function samplePaletteColor(score: number, palette: HeatmapPalette = 'inferno'): string {
