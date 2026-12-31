@@ -1625,6 +1625,7 @@ export const useGraphStore = create<GraphState>()(
           });
         }
       } else {
+        if (streamControllers.get(nodeId) !== controller) return;
         const reason = err instanceof Error ? err.message : 'Inference stream failed';
         set((state) => {
           const nextStreaming = { ...state.streamingNodeIds };

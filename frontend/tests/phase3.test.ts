@@ -213,6 +213,32 @@ describe('useGraphStore Phase 3 streaming, attribution, cleanup & Phase 1/2 cont
     assert.equal(state.lastFallbackReason, 'Ollama unreachable');
   });
 
+  it('ignores a late error from a stream replaced on the same node', async (t) => {
+    // Exercise controller identity independently of the signal.aborted shortcut.
+    t.mock.method(AbortController.prototype, 'abort', () => {});
+    const id = 'node_llm_1';
+    const rejectFetch: Array<(error: Error) => void> = [];
+    globalThis.fetch = () => new Promise<Response>((_, reject) => rejectFetch.push(reject));
+
+    const first = useGraphStore.getState().runLLMStream(id);
+    const second = useGraphStore.getState().runLLMStream(id);
+    try {
+      const before = useGraphStore.getState();
+      rejectFetch[0](new Error('late network failure'));
+      await first;
+      const after = useGraphStore.getState();
+      assert.equal(after.streamingNodeIds[id], true);
+      assert.equal(after.nodes.find((n) => n.id === id)?.data.is_streaming, true);
+      assert.equal(after.activeInferenceMode, before.activeInferenceMode);
+      assert.equal(after.lastFallbackReason, before.lastFallbackReason);
+      assert.deepEqual(after.metrics, before.metrics);
+    } finally {
+      rejectFetch[1](new Error('current network failure'));
+      await second;
+    }
+    assert.equal(useGraphStore.getState().lastFallbackReason, 'current network failure');
+  });
+
   it('stopLLMStream aborts active stream and clears streaming flags', async () => {
     let sawToken = false;
     globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
