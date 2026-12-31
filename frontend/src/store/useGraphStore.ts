@@ -202,6 +202,7 @@ export interface GraphState {
   updateNodeData: (nodeId: string, dataPatch: Record<string, unknown>) => void;
   compileGraph: () => Promise<void>;
   resetGraph: () => void;
+  loadTemplateGraph: (nodes: Node[], edges: Edge[]) => void;
 
   // Phase 2: Node Creation, Fork & Diff Actions
   addNode: (type: NodeTypeString, position?: { x: number; y: number }) => string;
@@ -842,6 +843,37 @@ export const useGraphStore = create<GraphState>()(
       evalGateResult: null,
       evalError: null,
     });
+  },
+
+  loadTemplateGraph: (nodes, edges) => {
+    abortAllStreams();
+    latestScrubSeq += 1;
+    useGraphStore.temporal.getState().clear();
+    const clonedNodes = nodes.map((n) => ({
+      ...n,
+      position: { ...n.position },
+      data: { ...n.data },
+    }));
+    const clonedEdges = edges.map((e) => ({
+      ...e,
+      data: e.data ? { ...e.data } : undefined,
+    }));
+    set({
+      nodes: clonedNodes,
+      edges: clonedEdges,
+      selectedNodeId: null,
+      compileResult: null,
+      totalTokens: calculateTokens(clonedNodes),
+      isDirty: true,
+      streamingNodeIds: {},
+      attributingNodeId: null,
+      lastAttributionResult: null,
+      isTimeTraveling: false,
+      timeTravelSnapshotId: null,
+      isPlayingTimeline: false,
+      liveWorkingBuffer: null,
+    });
+    void get().compileGraph();
   },
 
   addNode: (type, position) => {
