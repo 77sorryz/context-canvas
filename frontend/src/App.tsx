@@ -244,8 +244,10 @@ export const App: React.FC = () => {
           window.dispatchEvent(new CustomEvent('loom:auto-arrange'));
           break;
         case 'undo':
+          useGraphStore.getState().undoGraph();
+          break;
         case 'redo':
-          useGraphStore.temporal.getState()[action]();
+          useGraphStore.getState().redoGraph();
           break;
       }
     };

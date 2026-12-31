@@ -56,14 +56,57 @@ import {
 } from '../utils/timelineMath';
 
 const streamControllers = new Map<string, AbortController>();
+const MAX_SNAPSHOT_CACHE_SIZE = 40;
 const snapshotPayloadCache = new Map<string, GraphSnapshot>();
 let latestScrubSeq = 0;
+let latestCompileSeq = 0;
+let latestAttributionSeq = 0;
+const latestDiffSeqByNode = new Map<string, number>();
+let attributionController: AbortController | null = null;
+let activeStreamPauseCount = 0;
+
+function cacheSnapshotPayload(snap: GraphSnapshot): void {
+  if (snapshotPayloadCache.has(snap.snapshot_id)) {
+    snapshotPayloadCache.delete(snap.snapshot_id);
+  }
+  snapshotPayloadCache.set(snap.snapshot_id, snap);
+  while (snapshotPayloadCache.size > MAX_SNAPSHOT_CACHE_SIZE) {
+    const oldestKey = snapshotPayloadCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    snapshotPayloadCache.delete(oldestKey);
+  }
+}
+
+function pauseTemporalForStream(): void {
+  activeStreamPauseCount += 1;
+  if (activeStreamPauseCount === 1) {
+    useGraphStore.temporal.getState().pause();
+  }
+}
+
+function resumeTemporalForStream(): void {
+  if (activeStreamPauseCount > 0) {
+    activeStreamPauseCount -= 1;
+  }
+  if (activeStreamPauseCount === 0) {
+    useGraphStore.temporal.getState().resume();
+  }
+}
 
 function abortAllStreams(): void {
   for (const controller of streamControllers.values()) {
     controller.abort();
   }
   streamControllers.clear();
+  if (attributionController) {
+    attributionController.abort();
+    attributionController = null;
+  }
+  latestAttributionSeq += 1;
+  latestCompileSeq += 1;
+  latestDiffSeqByNode.clear();
+  activeStreamPauseCount = 0;
+  useGraphStore.temporal.getState().resume();
 }
 
 export interface LiveWorkingBuffer {
@@ -142,6 +185,7 @@ export interface GraphState {
   activeSnapshotId: string | null;
   isDirty: boolean;
   snapshots: SnapshotSummary[];
+  totalSnapshotsCount: number;
   branches: string[];
   isLedgerOpen: boolean;
   isLedgerLoading: boolean;
@@ -151,6 +195,8 @@ export interface GraphState {
   onNodesChange: OnNodesChange;
   onEdgesChange: OnEdgesChange;
   onConnect: OnConnect;
+  undoGraph: () => void;
+  redoGraph: () => void;
   setSelectedNodeId: (id: string | null) => void;
   toggleMute: (nodeId: string) => void;
   updateNodeData: (nodeId: string, dataPatch: Record<string, unknown>) => void;
@@ -491,6 +537,7 @@ export const useGraphStore = create<GraphState>()(
   activeSnapshotId: 'snap_004',
   isDirty: false,
   snapshots: [],
+  totalSnapshotsCount: 0,
   branches: ['main'],
   isLedgerOpen: false,
   isLedgerLoading: false,
@@ -542,25 +589,52 @@ export const useGraphStore = create<GraphState>()(
     const structuralChange = changes.some(
       (c) => c.type === 'remove' || c.type === 'add' || (c.type === 'position' && c.dragging === false)
     );
-    set((state) => {
-      const nextNodes = applyNodeChanges(changes, state.nodes);
-      return {
-        nodes: nextNodes,
-        totalTokens: calculateTokens(nextNodes),
-        isDirty: structuralChange ? true : state.isDirty,
-      };
-    });
+    const ephemeralOnly = changes.every(
+      (c) => c.type === 'select' || c.type === 'dimensions' || (c.type === 'position' && c.dragging === true)
+    );
+    const shouldPauseTemp = ephemeralOnly && activeStreamPauseCount === 0;
+    if (shouldPauseTemp) useGraphStore.temporal.getState().pause();
+    try {
+      set((state) => {
+        const nextNodes = applyNodeChanges(changes, state.nodes);
+        return {
+          nodes: nextNodes,
+          totalTokens: calculateTokens(nextNodes),
+          isDirty: structuralChange ? true : state.isDirty,
+        };
+      });
+    } finally {
+      if (shouldPauseTemp) useGraphStore.temporal.getState().resume();
+    }
   },
 
   onEdgesChange: (changes) => {
     const structuralChange = changes.some((c) => c.type === 'remove' || c.type === 'add');
-    set((state) => ({
-      edges: applyEdgeChanges(changes, state.edges),
-      isDirty: structuralChange ? true : state.isDirty,
-    }));
+    const ephemeralOnly = changes.every((c) => c.type === 'select');
+    const shouldPauseTemp = ephemeralOnly && activeStreamPauseCount === 0;
+    if (shouldPauseTemp) useGraphStore.temporal.getState().pause();
+    try {
+      set((state) => ({
+        edges: applyEdgeChanges(changes, state.edges),
+        isDirty: structuralChange ? true : state.isDirty,
+      }));
+    } finally {
+      if (shouldPauseTemp) useGraphStore.temporal.getState().resume();
+    }
   },
 
   onConnect: (connection: Connection) => {
+    if (!connection.source || !connection.target) return;
+    if (connection.source === connection.target) return;
+    const duplicate = get().edges.some(
+      (e) =>
+        e.source === connection.source &&
+        e.target === connection.target &&
+        (e.sourceHandle ?? null) === (connection.sourceHandle ?? null) &&
+        (e.targetHandle ?? null) === (connection.targetHandle ?? null)
+    );
+    if (duplicate) return;
+
     set((state) => ({
       edges: addEdge(
         {
@@ -580,6 +654,22 @@ export const useGraphStore = create<GraphState>()(
     if (targetNode?.type === 'diff_fork') {
       void get().syncAndDiffNode(targetNode.id, true);
     }
+  },
+
+  undoGraph: () => {
+    useGraphStore.temporal.getState().undo();
+    set((state) => ({
+      totalTokens: calculateTokens(state.nodes),
+      isDirty: true,
+    }));
+  },
+
+  redoGraph: () => {
+    useGraphStore.temporal.getState().redo();
+    set((state) => ({
+      totalTokens: calculateTokens(state.nodes),
+      isDirty: true,
+    }));
   },
 
   setSelectedNodeId: (id) => set({ selectedNodeId: id }),
@@ -675,6 +765,7 @@ export const useGraphStore = create<GraphState>()(
 
   compileGraph: async () => {
     const { nodes, edges, maxContextLimit, workspaceId } = get();
+    const seq = ++latestCompileSeq;
     set({ isCompiling: true });
 
     try {
@@ -691,8 +782,11 @@ export const useGraphStore = create<GraphState>()(
         body: JSON.stringify(payload),
       });
 
+      if (seq !== latestCompileSeq) return;
+
       if (res.ok) {
         const result: CompileResult = await res.json();
+        if (seq !== latestCompileSeq) return;
         set({
           compileResult: result,
           totalTokens: result.total_context_tokens,
@@ -706,13 +800,14 @@ export const useGraphStore = create<GraphState>()(
         }
       } else {
         set({
-          totalTokens: calculateTokens(nodes),
+          totalTokens: calculateTokens(get().nodes),
           isCompiling: false,
         });
       }
     } catch {
+      if (seq !== latestCompileSeq) return;
       set({
-        totalTokens: calculateTokens(nodes),
+        totalTokens: calculateTokens(get().nodes),
         isCompiling: false,
       });
     }
@@ -722,6 +817,7 @@ export const useGraphStore = create<GraphState>()(
     abortAllStreams();
     snapshotPayloadCache.clear();
     latestScrubSeq += 1;
+    useGraphStore.temporal.getState().clear();
     set({
       nodes: INITIAL_NODES,
       edges: INITIAL_EDGES,
@@ -742,6 +838,9 @@ export const useGraphStore = create<GraphState>()(
       timeTravelSnapshotId: null,
       isPlayingTimeline: false,
       liveWorkingBuffer: null,
+      evalComparison: null,
+      evalGateResult: null,
+      evalError: null,
     });
   },
 
@@ -930,7 +1029,11 @@ export const useGraphStore = create<GraphState>()(
       }
     }
 
+    const seq = (latestDiffSeqByNode.get(nodeId) ?? 0) + 1;
+    latestDiffSeqByNode.set(nodeId, seq);
+
     const diff = await requestTextDiff(textA, textB, diffMode);
+    if (latestDiffSeqByNode.get(nodeId) !== seq) return;
 
     set((state) => ({
       nodes: state.nodes.map((n) =>
@@ -971,10 +1074,12 @@ export const useGraphStore = create<GraphState>()(
 
   spawnDiffNodeFromSnapshot: (diff, baseText, targetText) => {
     const diffId = makeNodeId('node_diff_snap');
+    const existingDiffs = get().nodes.filter((n) => n.type === 'diff_fork').length;
+    const offset = (existingDiffs % 6) * 36;
     const newNode: Node = {
       id: diffId,
       type: 'diff_fork',
-      position: { x: 960, y: 220 },
+      position: { x: 960 + offset, y: 220 + offset },
       data: {
         title: `Ledger Diff: ${diff.base_snapshot_id} → ${diff.target_snapshot_id}`,
         branch_a_label: diff.base_snapshot_id,
@@ -1002,10 +1107,12 @@ export const useGraphStore = create<GraphState>()(
 
   spawnDiffNodeFromEval: async (caseName, cellA, cellB) => {
     const diffId = makeNodeId('node_diff_eval');
+    const existingDiffs = get().nodes.filter((n) => n.type === 'diff_fork').length;
+    const offset = (existingDiffs % 6) * 36;
     const newNode: Node = {
       id: diffId,
       type: 'diff_fork',
-      position: { x: 960, y: 260 },
+      position: { x: 960 + offset, y: 260 + offset },
       data: {
         title: `Eval Diff: ${caseName}`,
         branch_a_label: cellA.label,
@@ -1048,11 +1155,12 @@ export const useGraphStore = create<GraphState>()(
         snapshots: SnapshotSummary[];
         branches: string[];
       };
-      set({
+      set((state) => ({
         snapshots: data.snapshots,
+        totalSnapshotsCount: branchFilter ? state.totalSnapshotsCount : data.snapshots.length,
         branches: data.branches,
         isLedgerLoading: false,
-      });
+      }));
     } catch (err) {
       set({
         isLedgerLoading: false,
@@ -1089,7 +1197,7 @@ export const useGraphStore = create<GraphState>()(
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const saved = (await res.json()) as GraphSnapshot;
-      snapshotPayloadCache.set(saved.snapshot_id, saved);
+      cacheSnapshotPayload(saved);
       set({
         activeSnapshotId: saved.snapshot_id,
         isDirty: false,
@@ -1122,7 +1230,8 @@ export const useGraphStore = create<GraphState>()(
       const snap = (await res.json()) as GraphSnapshot;
       abortAllStreams();
       latestScrubSeq += 1;
-      snapshotPayloadCache.set(snap.snapshot_id, snap);
+      cacheSnapshotPayload(snap);
+      useGraphStore.temporal.getState().clear();
       const hydrated = hydrateSnapshotPayload(snap);
       const matchIdx = get().timelineEntries.findIndex(
         (e) => e.snapshot_id === snap.snapshot_id
@@ -1171,7 +1280,7 @@ export const useGraphStore = create<GraphState>()(
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const forked = (await res.json()) as GraphSnapshot;
-      snapshotPayloadCache.set(forked.snapshot_id, forked);
+      cacheSnapshotPayload(forked);
       set({
         activeBranch: forked.branch_name || branchName,
         activeSnapshotId: forked.snapshot_id,
@@ -1314,7 +1423,7 @@ export const useGraphStore = create<GraphState>()(
       typeof targetNode.data?.kv_cache_id === 'string' ? targetNode.data.kv_cache_id : null;
 
     let completedViaDone = false;
-    useGraphStore.temporal.getState().pause();
+    pauseTemporalForStream();
 
     try {
       await streamInference(
@@ -1512,7 +1621,7 @@ export const useGraphStore = create<GraphState>()(
         });
       }
     } finally {
-      useGraphStore.temporal.getState().resume();
+      resumeTemporalForStream();
       if (streamControllers.get(nodeId) === controller) {
         streamControllers.delete(nodeId);
       }
@@ -1522,6 +1631,13 @@ export const useGraphStore = create<GraphState>()(
   runAttribution: async (nodeId) => {
     const targetNode = get().nodes.find((n) => n.id === nodeId);
     if (!targetNode || targetNode.type !== 'llm_runner') return;
+
+    if (attributionController) {
+      attributionController.abort();
+    }
+    const controller = new AbortController();
+    attributionController = controller;
+    const seq = ++latestAttributionSeq;
 
     set({ attributingNodeId: nodeId });
 
@@ -1535,6 +1651,7 @@ export const useGraphStore = create<GraphState>()(
       const res = await fetch('/api/attribution', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           workspace_id: workspaceId,
           target_id: nodeId,
@@ -1552,6 +1669,7 @@ export const useGraphStore = create<GraphState>()(
       }
 
       const data = (await res.json()) as AttributionResponse;
+      if (seq !== latestAttributionSeq || controller.signal.aborted) return;
 
       set((state) => {
         const nodeById = new Map(state.nodes.map((n) => [n.id, n]));
@@ -1619,13 +1737,23 @@ export const useGraphStore = create<GraphState>()(
         };
       });
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        return;
+      }
+      if (seq !== latestAttributionSeq) return;
       const reason = err instanceof Error ? err.message : 'Attribution request failed';
       set({
         lastFallbackReason: reason,
       });
     } finally {
+      if (attributionController === controller) {
+        attributionController = null;
+      }
       set((state) => ({
-        attributingNodeId: state.attributingNodeId === nodeId ? null : state.attributingNodeId,
+        attributingNodeId:
+          seq === latestAttributionSeq && state.attributingNodeId === nodeId
+            ? null
+            : state.attributingNodeId,
       }));
     }
   },
@@ -1740,7 +1868,7 @@ export const useGraphStore = create<GraphState>()(
         const res = await fetch(`/api/snapshots/${encodeURIComponent(entry.snapshot_id)}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         snap = (await res.json()) as GraphSnapshot;
-        snapshotPayloadCache.set(snap.snapshot_id, snap);
+        cacheSnapshotPayload(snap);
       }
 
       if (seq !== latestScrubSeq) return;
@@ -1917,7 +2045,8 @@ export const useGraphStore = create<GraphState>()(
       const head = (await res.json()) as GraphSnapshot;
       abortAllStreams();
       latestScrubSeq += 1;
-      snapshotPayloadCache.set(head.snapshot_id, head);
+      cacheSnapshotPayload(head);
+      useGraphStore.temporal.getState().clear();
       const hydrated = hydrateSnapshotPayload(head);
       set({
         nodes: hydrated.nodes,
@@ -2111,7 +2240,7 @@ export const useGraphStore = create<GraphState>()(
   updateEvalSuite: async (suiteId, payload) => {
     set({ isEvalLoading: true, evalError: null });
     try {
-      const res = await fetch(`/api/evals/suites/${suiteId}`, {
+      const res = await fetch(`/api/evals/suites/${encodeURIComponent(suiteId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -2137,7 +2266,7 @@ export const useGraphStore = create<GraphState>()(
   deleteEvalSuite: async (suiteId) => {
     set({ isEvalLoading: true, evalError: null });
     try {
-      const res = await fetch(`/api/evals/suites/${suiteId}`, {
+      const res = await fetch(`/api/evals/suites/${encodeURIComponent(suiteId)}`, {
         method: 'DELETE',
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -2248,7 +2377,7 @@ export const useGraphStore = create<GraphState>()(
   loadEvalRun: async (runId) => {
     set({ isEvalLoading: true, evalError: null });
     try {
-      const res = await fetch(`/api/evals/runs/${runId}`);
+      const res = await fetch(`/api/evals/runs/${encodeURIComponent(runId)}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const run = (await res.json()) as EvalRun;
       set({ activeEvalRun: run, isEvalLoading: false });
@@ -2263,7 +2392,7 @@ export const useGraphStore = create<GraphState>()(
   deleteEvalRun: async (runId) => {
     set({ isEvalLoading: true, evalError: null });
     try {
-      const res = await fetch(`/api/evals/runs/${runId}`, { method: 'DELETE' });
+      const res = await fetch(`/api/evals/runs/${encodeURIComponent(runId)}`, { method: 'DELETE' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       set((state) => ({
         evalRuns: state.evalRuns.filter((r) => r.run_id !== runId),
@@ -2313,7 +2442,7 @@ export const useGraphStore = create<GraphState>()(
   duplicateEvalSuite: async (suiteId, newName) => {
     set({ isEvalLoading: true, evalError: null });
     try {
-      const res = await fetch(`/api/evals/suites/${suiteId}/duplicate`, {
+      const res = await fetch(`/api/evals/suites/${encodeURIComponent(suiteId)}/duplicate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ new_name: newName ?? null }),
@@ -2361,7 +2490,7 @@ export const useGraphStore = create<GraphState>()(
 
   fetchEvalSuiteStats: async (suiteId) => {
     try {
-      const res = await fetch(`/api/evals/suites/${suiteId}/stats`);
+      const res = await fetch(`/api/evals/suites/${encodeURIComponent(suiteId)}/stats`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const stats = (await res.json()) as EvalSuiteStatsResponse;
       set({ evalSuiteStats: stats });
@@ -2375,7 +2504,7 @@ export const useGraphStore = create<GraphState>()(
   exportEvalRun: async (runId, format) => {
     try {
       const params = new URLSearchParams({ format });
-      const res = await fetch(`/api/evals/runs/${runId}/export?${params.toString()}`);
+      const res = await fetch(`/api/evals/runs/${encodeURIComponent(runId)}/export?${params.toString()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.text();
     } catch (err) {

@@ -268,4 +268,61 @@ describe('Phase 6 SSE logprobs, Zundo undo/redo & Radix KV-cache store actions',
       ledgerError: null,
     });
   });
+
+  it('recomputes totalTokens on undoGraph, blocks self-loop/duplicate edges, staggers diff nodes, and encodes eval URLs', async () => {
+    const initialTokens = useGraphStore.getState().totalTokens;
+    const initialEdges = useGraphStore.getState().edges.length;
+    useGraphStore.getState().addNode('context_chunk');
+    assert.ok(useGraphStore.getState().totalTokens > initialTokens);
+
+    useGraphStore.getState().undoGraph();
+    assert.equal(useGraphStore.getState().totalTokens, initialTokens);
+    assert.equal(useGraphStore.getState().isDirty, true);
+
+    // Self-loop and duplicate edges rejected
+    useGraphStore.getState().onConnect({ source: 'node_sys_1', target: 'node_sys_1', sourceHandle: null, targetHandle: null });
+    assert.equal(useGraphStore.getState().edges.length, initialEdges);
+    useGraphStore.getState().onConnect({ source: 'node_sys_1', target: 'node_llm_1', sourceHandle: null, targetHandle: null });
+    assert.equal(useGraphStore.getState().edges.length, initialEdges);
+
+    // Staggered diff node placement
+    const stubDiff = {
+      base_snapshot_id: 'a',
+      target_snapshot_id: 'b',
+      base_tokens: 1,
+      target_tokens: 1,
+      token_delta: 0,
+      added_nodes: [],
+      removed_nodes: [],
+      modified_nodes: [],
+      edges_added: 0,
+      edges_removed: 0,
+      prompt_diff: {
+        semantic_similarity: 1,
+        sequence_similarity: 1,
+        cosine_similarity: 1,
+        bigram_similarity: 1,
+        branch_a_tokens: 1,
+        branch_b_tokens: 1,
+        token_delta: 0,
+        added_terms: [],
+        removed_terms: [],
+        hunks: [],
+      },
+    };
+    useGraphStore.getState().spawnDiffNodeFromSnapshot(stubDiff, 'a', 'a');
+    useGraphStore.getState().spawnDiffNodeFromSnapshot(stubDiff, 'b', 'b');
+    const diffNodes = useGraphStore.getState().nodes.filter((n) => n.type === 'diff_fork');
+    assert.equal(diffNodes.length, 2);
+    assert.notEqual(diffNodes[0].position.x, diffNodes[1].position.x);
+
+    // Eval URLs encode special characters
+    const capturedUrls: string[] = [];
+    globalThis.fetch = async (input) => {
+      capturedUrls.push(String(input));
+      return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+    };
+    await useGraphStore.getState().deleteEvalSuite('suite/a b');
+    assert.ok(capturedUrls[0].includes('suite%2Fa%20b'));
+  });
 });
