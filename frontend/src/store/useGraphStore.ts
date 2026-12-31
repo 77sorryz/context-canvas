@@ -104,6 +104,9 @@ function abortAllStreams(): void {
   }
   latestAttributionSeq += 1;
   latestCompileSeq += 1;
+  if (useGraphStore.getState().isCompiling) {
+    useGraphStore.setState({ isCompiling: false });
+  }
   latestDiffSeqByNode.clear();
   activeStreamPauseCount = 0;
   useGraphStore.temporal.getState().resume();
