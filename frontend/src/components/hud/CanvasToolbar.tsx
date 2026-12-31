@@ -108,7 +108,7 @@ export const CanvasToolbar: React.FC = () => {
                 className="group relative w-9 h-9 flex items-center justify-center text-black hover:bg-black hover:text-white transition-colors"
               >
                 <Icon className="w-4 h-4" />
-                <div className="pointer-events-none absolute left-full ml-3 px-2.5 py-1.5 border bg-black text-white border-black opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-120 whitespace-nowrap z-30">
+                <div className="pointer-events-none absolute left-full ml-3 px-2.5 py-1.5 border bg-black text-white border-black opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0 transition-all duration-120 whitespace-nowrap z-30">
                   <div className="text-[10px] font-bold tracking-[0.12em] uppercase">
                     {item.code} // ADD_{item.label}
                   </div>
@@ -177,7 +177,7 @@ export const CanvasToolbar: React.FC = () => {
                 style={{ backgroundColor: item.dotColor }}
               />
 
-              <div className="pointer-events-none absolute left-full ml-3 px-2.5 py-1.5 rounded-xl bg-[#0D101B]/95 border border-white/10 shadow-obsidian backdrop-blur-xl opacity-0 -translate-x-1.5 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150 whitespace-nowrap z-30">
+              <div className="pointer-events-none absolute left-full ml-3 px-2.5 py-1.5 rounded-xl bg-[#0D101B]/95 border border-white/10 shadow-obsidian backdrop-blur-xl opacity-0 -translate-x-1.5 group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0 transition-all duration-150 whitespace-nowrap z-30">
                 <div className="flex items-center gap-1.5">
                   <span
                     className="w-1.5 h-1.5 rounded-full"

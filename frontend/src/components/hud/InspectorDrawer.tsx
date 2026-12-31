@@ -73,10 +73,16 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   const attributedCount = attributionEntries.length;
 
   const copyPrompt = () => {
-    if (!displayedPrompt) return;
-    void navigator.clipboard.writeText(displayedPrompt);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (!displayedPrompt || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard
+      .writeText(displayedPrompt)
+      .then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {
+        setCopied(false);
+      });
   };
 
   return (
@@ -232,7 +238,11 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void clearRadixCache()}
+                      onClick={() => {
+                        if (window.confirm('Clear the entire Radix KV-cache tree?')) {
+                          void clearRadixCache();
+                        }
+                      }}
                       className="px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 border border-white/[0.08] transition-colors"
                     >
                       Clear

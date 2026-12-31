@@ -20,6 +20,7 @@ export const LedgerDrawer: React.FC = () => {
   const isLedgerOpen = useGraphStore((s) => s.isLedgerOpen);
   const setLedgerOpen = useGraphStore((s) => s.setLedgerOpen);
   const snapshots = useGraphStore((s) => s.snapshots);
+  const totalSnapshotsCount = useGraphStore((s) => s.totalSnapshotsCount);
   const branches = useGraphStore((s) => s.branches);
   const branchSummaries = useGraphStore((s) => s.branchSummaries);
   const activeBranch = useGraphStore((s) => s.activeBranch);
@@ -101,10 +102,16 @@ export const LedgerDrawer: React.FC = () => {
   };
 
   const handleDeleteBranch = async (branchName: string) => {
+    if (!window.confirm(`Delete branch '${branchName}' and all of its snapshots?`)) return;
     const ok = await deleteBranch(branchName);
     if (ok && branchFilter === branchName) {
       setBranchFilter(null);
     }
+  };
+
+  const handleDeleteSnapshot = async (snapshotId: string) => {
+    if (!window.confirm(`Delete snapshot '${snapshotId}'?`)) return;
+    await deleteSnapshot(snapshotId);
   };
 
   const handleSpawnDiffNode = () => {
@@ -238,6 +245,7 @@ export const LedgerDrawer: React.FC = () => {
                       />
                       <button
                         onClick={() => void handleRenameSubmit(b.branch_name)}
+                        aria-label={`Confirm rename of branch ${b.branch_name}`}
                         title="Confirm Rename"
                         className="p-0.5 rounded text-emerald-300 hover:bg-emerald-500/20"
                       >
@@ -248,6 +256,7 @@ export const LedgerDrawer: React.FC = () => {
                           setRenamingBranch(null);
                           setRenameValue('');
                         }}
+                        aria-label="Cancel rename"
                         title="Cancel Rename"
                         className="p-0.5 rounded text-slate-400 hover:bg-white/10"
                       >
@@ -278,6 +287,7 @@ export const LedgerDrawer: React.FC = () => {
                               setRenamingBranch(b.branch_name);
                               setRenameValue(b.branch_name);
                             }}
+                            aria-label={`Rename branch ${b.branch_name}`}
                             title={`Rename branch ${b.branch_name}`}
                             className="p-0.5 rounded text-slate-400 hover:text-cyan-300 hover:bg-white/5"
                           >
@@ -285,6 +295,7 @@ export const LedgerDrawer: React.FC = () => {
                           </button>
                           <button
                             onClick={() => void handleDeleteBranch(b.branch_name)}
+                            aria-label={`Delete branch ${b.branch_name}`}
                             title={`Delete branch ${b.branch_name}`}
                             className="p-0.5 rounded text-slate-400 hover:text-rose-400 hover:bg-rose-500/15"
                           >
@@ -311,7 +322,7 @@ export const LedgerDrawer: React.FC = () => {
               : 'bg-slate-900 text-slate-400 hover:text-slate-200'
           }`}
         >
-          All ({snapshots.length})
+          All ({totalSnapshotsCount || snapshots.length})
         </button>
         {branches.map((branch) => (
           <button
@@ -546,7 +557,8 @@ export const LedgerDrawer: React.FC = () => {
                   </button>
 
                   <button
-                    onClick={() => void deleteSnapshot(snap.snapshot_id)}
+                    onClick={() => void handleDeleteSnapshot(snap.snapshot_id)}
+                    aria-label={`Delete snapshot ${snap.snapshot_id}`}
                     className="p-1 rounded bg-slate-900 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 border border-white/5 transition-colors"
                     title="Delete Snapshot"
                   >

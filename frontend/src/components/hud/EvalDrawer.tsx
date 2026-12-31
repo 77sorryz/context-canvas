@@ -111,6 +111,7 @@ export const EvalDrawer: React.FC = () => {
   const [draftName, setDraftName] = useState('');
   const [draftDesc, setDraftDesc] = useState('');
   const [draftCases, setDraftCases] = useState<EvalTestCase[]>([]);
+  const [draftError, setDraftError] = useState<string | null>(null);
   const [isCreatingNewSuite, setIsCreatingNewSuite] = useState(false);
 
   const activeSuite = useMemo(
@@ -228,7 +229,11 @@ export const EvalDrawer: React.FC = () => {
 
   const handleSaveSuite = async () => {
     const cleanName = draftName.trim();
-    if (!cleanName) return;
+    if (!cleanName) {
+      setDraftError('Suite name is required before saving.');
+      return;
+    }
+    setDraftError(null);
     const cleanedCases = draftCases.map((c) => ({
       ...c,
       name: c.name.trim() || 'Untitled Case',
@@ -336,9 +341,16 @@ export const EvalDrawer: React.FC = () => {
   const handleCopyMarkdown = () => {
     if (!activeEvalRun) return;
     const md = buildExportMarkdown(activeEvalRun, evalComparison);
-    void navigator.clipboard.writeText(md);
-    setCopiedReport(true);
-    setTimeout(() => setCopiedReport(false), 1800);
+    if (!navigator.clipboard?.writeText) return;
+    void navigator.clipboard
+      .writeText(md)
+      .then(() => {
+        setCopiedReport(true);
+        window.setTimeout(() => setCopiedReport(false), 1800);
+      })
+      .catch(() => {
+        setDraftError('Clipboard access denied. Use CSV export or copy manually.');
+      });
   };
 
   const handleDownloadCsv = async () => {
@@ -689,6 +701,7 @@ export const EvalDrawer: React.FC = () => {
                               <td className="px-2 py-1.5 text-right">
                                 <button
                                   onClick={() => handleSpawnDiffForRow(row.case_name, rowCells)}
+                                  aria-label={`Compare outputs for ${row.case_name}`}
                                   title="Spawn DiffForkNode comparing first two target outputs"
                                   className="p-1 rounded bg-purple-500/15 hover:bg-purple-500/30 text-purple-300 border border-purple-500/30"
                                 >
@@ -751,6 +764,7 @@ export const EvalDrawer: React.FC = () => {
                       </div>
                       <button
                         onClick={() => setInspectedCell(null)}
+                        aria-label="Close cell inspection"
                         className="p-0.5 text-slate-500 hover:text-slate-200"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -820,13 +834,19 @@ export const EvalDrawer: React.FC = () => {
                     <>
                       <button
                         onClick={() => void duplicateEvalSuite(activeSuite.suite_id)}
+                        aria-label="Duplicate eval suite"
                         title="Duplicate suite"
                         className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-white/10"
                       >
                         <CopyPlus className="w-3 h-3" />
                       </button>
                       <button
-                        onClick={() => void deleteEvalSuite(activeSuite.suite_id)}
+                        onClick={() => {
+                          if (window.confirm(`Delete eval suite '${activeSuite.name}' and its saved runs?`)) {
+                            void deleteEvalSuite(activeSuite.suite_id);
+                          }
+                        }}
+                        aria-label="Delete eval suite"
                         className="flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30"
                       >
                         <Trash2 className="w-3 h-3" />
@@ -851,6 +871,15 @@ export const EvalDrawer: React.FC = () => {
                   </button>
                 </div>
               </div>
+
+              {draftError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 py-1.5 text-[10px] font-mono text-rose-200"
+                >
+                  {draftError}
+                </div>
+              )}
 
               {evalValidation && (
                 <div
@@ -916,6 +945,7 @@ export const EvalDrawer: React.FC = () => {
                     />
                     <button
                       onClick={() => handleRemoveCase(tc.id)}
+                      aria-label={`Remove test case ${tc.name}`}
                       title="Remove Case"
                       className="p-1 rounded text-slate-500 hover:text-rose-300 hover:bg-rose-500/15"
                     >
@@ -978,6 +1008,7 @@ export const EvalDrawer: React.FC = () => {
                           />
                           <button
                             onClick={() => handleRemoveAssertion(tc.id, a.id)}
+                            aria-label={`Remove assertion ${a.label || a.type}`}
                             className="p-0.5 text-slate-500 hover:text-rose-300"
                           >
                             <X className="w-3 h-3" />
@@ -1243,7 +1274,12 @@ export const EvalDrawer: React.FC = () => {
                         </div>
                       </button>
                       <button
-                        onClick={() => void deleteEvalRun(run.run_id)}
+                        onClick={() => {
+                          if (window.confirm(`Delete eval run '${run.run_id}'?`)) {
+                            void deleteEvalRun(run.run_id);
+                          }
+                        }}
+                        aria-label={`Delete eval run ${run.run_id}`}
                         title="Delete Eval Run"
                         className="p-1 rounded text-slate-500 hover:text-rose-300 hover:bg-rose-500/15"
                       >

@@ -80,6 +80,7 @@ function readImageDimensions(dataUrl: string): Promise<{ w: number; h: number }>
 
 export const QuickAskBar: React.FC<{ onOpenShortcuts: () => void }> = ({ onOpenShortcuts }) => {
   const nodes = useGraphStore((s) => s.nodes);
+  const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
   const theme = useGraphStore((s) => s.theme);
   const isTimelineOpen = useGraphStore((s) => s.isTimelineOpen);
   const streamingNodeIds = useGraphStore((s) => s.streamingNodeIds);
@@ -95,8 +96,18 @@ export const QuickAskBar: React.FC<{ onOpenShortcuts: () => void }> = ({ onOpenS
 
   const isLight = theme === 'light';
 
-  const promptNode = useMemo(() => nodes.find((n) => n.type === 'prompt_query'), [nodes]);
-  const llmNode = useMemo(() => nodes.find((n) => n.type === 'llm_runner'), [nodes]);
+  const promptNode = useMemo(
+    () =>
+      nodes.find((n) => n.id === selectedNodeId && n.type === 'prompt_query') ??
+      nodes.find((n) => n.type === 'prompt_query'),
+    [nodes, selectedNodeId]
+  );
+  const llmNode = useMemo(
+    () =>
+      nodes.find((n) => n.id === selectedNodeId && n.type === 'llm_runner') ??
+      nodes.find((n) => n.type === 'llm_runner'),
+    [nodes, selectedNodeId]
+  );
 
   const [question, setQuestion] = useState('');
   const [selectedModel, setSelectedModel] = useState<string>(
