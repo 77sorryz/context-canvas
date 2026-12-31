@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useGraphStore } from '../../store/useGraphStore';
 import { getAttributionColorTier } from '../../utils/streamClient';
+import { buildCodeSnippet, type SnippetFormat } from '../../utils/codeExport';
 import { TokenHeatmap } from '../canvas/TokenHeatmap';
 
 export interface InspectorDrawerProps {
@@ -30,7 +31,10 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'prompt' | 'attribution' | 'radix'>('prompt');
   const [copied, setCopied] = useState(false);
+  const [copyFormat, setCopyFormat] = useState<SnippetFormat>('prompt');
   const [selectedBranchId, setSelectedBranchId] = useState<string>('__all__');
+
+  const nodes = useGraphStore((s) => s.nodes);
 
   const compileResult = useGraphStore((s) => s.compileResult);
   const lastAttributionResult = useGraphStore((s) => s.lastAttributionResult);
@@ -74,8 +78,15 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
 
   const copyPrompt = () => {
     if (!displayedPrompt || !navigator.clipboard?.writeText) return;
+    const runnerNode =
+      (activeBranchView
+        ? nodes.find((n) => n.id === activeBranchView.target_id)
+        : undefined) ?? nodes.find((n) => n.type === 'llm_runner');
+    const model = typeof runnerNode?.data?.model === 'string' ? runnerNode.data.model : 'llama3.2:1b';
+    const temp = typeof runnerNode?.data?.temperature === 'number' ? runnerNode.data.temperature : 0.2;
+    const text = buildCodeSnippet(copyFormat, displayedPrompt, model, temp);
     void navigator.clipboard
-      .writeText(displayedPrompt)
+      .writeText(text)
       .then(() => {
         setCopied(true);
         window.setTimeout(() => setCopied(false), 2000);
@@ -329,22 +340,35 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-[10px] font-mono text-slate-400 uppercase tracking-[0.14em]">
                       Assembled Linear Prompt
                     </span>
-                    <button
-                      type="button"
-                      onClick={copyPrompt}
-                      className="flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-slate-200 border border-white/[0.08] transition-colors"
-                    >
-                      {copied ? (
-                        <Check className="w-3 h-3 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3 h-3 text-cyan-300" />
-                      )}
-                      {copied ? 'Copied' : 'Copy Prompt'}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label="Select copy format"
+                        value={copyFormat}
+                        onChange={(e) => setCopyFormat(e.target.value as SnippetFormat)}
+                        className="text-[10.5px] font-mono px-2 py-1 rounded-lg bg-slate-950/90 text-slate-200 border border-white/[0.1] focus:outline-none focus:border-cyan-400/50"
+                      >
+                        <option value="prompt">Prompt</option>
+                        <option value="curl">cURL</option>
+                        <option value="python">Python</option>
+                        <option value="typescript">TypeScript</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={copyPrompt}
+                        className="flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-slate-200 border border-white/[0.08] transition-colors"
+                      >
+                        {copied ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-cyan-300" />
+                        )}
+                        {copied ? 'Copied' : copyFormat === 'prompt' ? 'Copy Prompt' : `Copy ${copyFormat}`}
+                      </button>
+                    </div>
                   </div>
 
                   <pre className="p-3 rounded-xl loom-recessed text-xs font-mono text-cyan-100/90 whitespace-pre-wrap leading-relaxed max-h-40 overflow-y-auto select-text">
