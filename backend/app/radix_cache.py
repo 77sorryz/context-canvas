@@ -33,6 +33,7 @@ class _RadixNode:
     model: str = "llama3.2:1b"
     hit_count: int = 0
     is_pruned: bool = False
+    last_access: int = 0
 
 
 @dataclass
@@ -54,9 +55,12 @@ class RadixKVCache:
     reuse existing `kv_cache_id` prefixes instead of re-evaluating earlier tokens.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_nodes: int = 500) -> None:
         self._lock = threading.Lock()
+        self.max_nodes = max(2, max_nodes)
         self._nodes: Dict[str, _RadixNode] = {}
+        self._kv_index: Dict[str, str] = {}
+        self._access_clock = 0
         self._root_id = "radix_root"
         self._reused_tokens = 0
         self._cache_hits = 0
@@ -64,19 +68,49 @@ class RadixKVCache:
         self._pruned_branches = 0
         self._reset_locked()
 
+    def _tick_locked(self) -> int:
+        self._access_clock += 1
+        return self._access_clock
+
+    def _register_node_locked(self, node: _RadixNode) -> None:
+        node.last_access = self._tick_locked()
+        self._nodes[node.node_id] = node
+        self._kv_index[node.kv_cache_id] = node.node_id
+
+    def _evict_if_needed_locked(self, protected_ids: Optional[set[str]] = None) -> None:
+        protected = protected_ids or set()
+        while len(self._nodes) > self.max_nodes:
+            # Evict the least-recently-used leaf node (excluding root and protected path)
+            candidates = [
+                n
+                for n in self._nodes.values()
+                if n.node_id != self._root_id
+                and n.node_id not in protected
+                and not n.children_ids
+            ]
+            if not candidates:
+                break
+            victim = min(candidates, key=lambda n: n.last_access)
+            if victim.parent_id and victim.parent_id in self._nodes:
+                parent = self._nodes[victim.parent_id]
+                parent.children_ids = [cid for cid in parent.children_ids if cid != victim.node_id]
+            self._kv_index.pop(victim.kv_cache_id, None)
+            self._nodes.pop(victim.node_id, None)
+
     def _reset_locked(self) -> None:
-        self._nodes = {
-            self._root_id: _RadixNode(
-                node_id=self._root_id,
-                kv_cache_id="kv_root",
-                tokens=[],
-                parent_id=None,
-                children_ids=[],
-                branch_id="main",
-                label="Root Prefix",
-                model="shared",
-            )
-        }
+        self._access_clock = 0
+        root = _RadixNode(
+            node_id=self._root_id,
+            kv_cache_id="kv_root",
+            tokens=[],
+            parent_id=None,
+            children_ids=[],
+            branch_id="main",
+            label="Root Prefix",
+            model="shared",
+        )
+        self._nodes = {self._root_id: root}
+        self._kv_index = {root.kv_cache_id: root.node_id}
         self._reused_tokens = 0
         self._cache_hits = 0
         self._cache_misses = 0
@@ -118,10 +152,10 @@ class RadixKVCache:
         with self._lock:
             start_node = self._nodes[self._root_id]
             if parent_kv_cache_id:
-                for candidate in self._nodes.values():
-                    if candidate.kv_cache_id == parent_kv_cache_id:
-                        start_node = candidate
-                        break
+                mapped_id = self._kv_index.get(parent_kv_cache_id)
+                if mapped_id and mapped_id in self._nodes:
+                    start_node = self._nodes[mapped_id]
+            start_node.last_access = self._tick_locked()
 
             if not tokens:
                 return RadixMatchResult(
@@ -165,21 +199,24 @@ class RadixKVCache:
                         model=model,
                         hit_count=1,
                     )
-                    self._nodes[new_id] = new_node
+                    self._register_node_locked(new_node)
                     curr.children_ids.append(new_id)
                     curr = new_node
                     cursor = len(tokens)
                     break
 
                 if best_lcp < len(best_child.tokens):
-                    # Split `best_child` into shared prefix + diverging old suffix
+                    # Preserve the existing kv_cache_id on the shared prefix node so
+                    # clients referencing it still point to the cached prefix tokens.
                     shared_tokens = best_child.tokens[:best_lcp]
                     old_suffix = best_child.tokens[best_lcp:]
+                    prefix_kv_id = best_child.kv_cache_id
+                    suffix_kv_id = _new_kv_id("kv")
 
                     split_id = f"rn_{uuid.uuid4().hex[:8]}"
                     split_node = _RadixNode(
                         node_id=split_id,
-                        kv_cache_id=_new_kv_id("kv"),
+                        kv_cache_id=prefix_kv_id,
                         tokens=shared_tokens,
                         parent_id=curr.node_id,
                         children_ids=[best_child.node_id],
@@ -188,14 +225,16 @@ class RadixKVCache:
                         model=best_child.model,
                         hit_count=best_child.hit_count + 1,
                     )
-                    self._nodes[split_id] = split_node
 
-                    # Re-parent original child under split node
+                    # Re-parent original child as suffix with a fresh kv_cache_id
                     curr.children_ids = [
                         split_id if cid == best_child.node_id else cid for cid in curr.children_ids
                     ]
+                    best_child.kv_cache_id = suffix_kv_id
                     best_child.tokens = old_suffix
                     best_child.parent_id = split_id
+                    self._kv_index[suffix_kv_id] = best_child.node_id
+                    self._register_node_locked(split_node)
 
                     reused += best_lcp
                     cursor += best_lcp
@@ -215,7 +254,7 @@ class RadixKVCache:
                             model=model,
                             hit_count=1,
                         )
-                        self._nodes[new_id] = new_node
+                        self._register_node_locked(new_node)
                         split_node.children_ids.append(new_id)
                         curr = new_node
                         cursor = len(tokens)
@@ -223,9 +262,12 @@ class RadixKVCache:
 
                 # Full match on `best_child` — traverse deeper
                 best_child.hit_count += 1
+                best_child.last_access = self._tick_locked()
                 reused += len(best_child.tokens)
                 cursor += len(best_child.tokens)
                 curr = best_child
+
+            self._evict_if_needed_locked(protected_ids={curr.node_id})
 
             total = len(tokens)
             new_tokens = max(0, total - reused)
@@ -270,8 +312,9 @@ class RadixKVCache:
                 model=model,
                 hit_count=1,
             )
-            self._nodes[new_id] = child
+            self._register_node_locked(child)
             parent.children_ids.append(new_id)
+            self._evict_if_needed_locked(protected_ids={new_id, parent_id})
             depth = self._node_depth_locked(new_id)
             return self._to_summary(child, depth=depth)
 
@@ -288,7 +331,9 @@ class RadixKVCache:
 
             removed_ids = self._collect_subtree_ids_locked(node_id)
             for rid in removed_ids:
-                self._nodes.pop(rid, None)
+                removed = self._nodes.pop(rid, None)
+                if removed is not None:
+                    self._kv_index.pop(removed.kv_cache_id, None)
             self._pruned_branches += 1
             return True, len(removed_ids)
 

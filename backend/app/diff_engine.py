@@ -215,9 +215,28 @@ def compute_snapshot_diff(
         if b_muted != t_muted:
             changes.append("muted" if t_muted else "unmuted")
 
-        for key in ("title", "content", "weight", "model", "temperature", "output", "branch_a_output", "branch_b_output"):
+        for key in (
+            "title",
+            "content",
+            "weight",
+            "pinned",
+            "token_count",
+            "model",
+            "temperature",
+            "top_p",
+            "output",
+            "branch_a_label",
+            "branch_b_label",
+            "branch_a_output",
+            "branch_b_output",
+            "compare_mode",
+            "diff_mode",
+        ):
             if b_node.data.get(key) != t_node.data.get(key):
                 changes.append(f"{key} changed")
+
+        if (b_node.position.x, b_node.position.y) != (t_node.position.x, t_node.position.y):
+            changes.append("position changed")
 
         if changes:
             status = "muted_changed" if changes == ["muted"] or changes == ["unmuted"] else "modified"
@@ -232,12 +251,26 @@ def compute_snapshot_diff(
                 )
             )
 
-    base_edge_sig: Set[Tuple[str, str, str]] = {
-        (e.source, e.target, e.targetHandle or "") for e in base_edges
-    }
-    target_edge_sig: Set[Tuple[str, str, str]] = {
-        (e.source, e.target, e.targetHandle or "") for e in target_edges
-    }
+    base_edge_sig = Counter(
+        (
+            e.source,
+            e.sourceHandle or "",
+            e.target,
+            e.targetHandle or "",
+            round(float(e.weight), 4) if e.weight is not None else 1.0,
+        )
+        for e in base_edges
+    )
+    target_edge_sig = Counter(
+        (
+            e.source,
+            e.sourceHandle or "",
+            e.target,
+            e.targetHandle or "",
+            round(float(e.weight), 4) if e.weight is not None else 1.0,
+        )
+        for e in target_edges
+    )
 
     prompt_diff = compute_text_diff(
         base_compiled.assembled_prompt,
@@ -254,7 +287,7 @@ def compute_snapshot_diff(
         added_nodes=added_nodes,
         removed_nodes=removed_nodes,
         modified_nodes=modified_nodes,
-        edges_added=len(target_edge_sig - base_edge_sig),
-        edges_removed=len(base_edge_sig - target_edge_sig),
+        edges_added=sum((target_edge_sig - base_edge_sig).values()),
+        edges_removed=sum((base_edge_sig - target_edge_sig).values()),
         prompt_diff=prompt_diff,
     )
