@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       LOOM_MOCK_TOKEN_DELAY_MS: '0'
+      LOOM_SKIP_DOTENV: '1'
     steps:
       - name: Check out repository
         uses: actions/checkout@v4

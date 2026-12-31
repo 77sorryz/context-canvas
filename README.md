@@ -28,7 +28,8 @@ Debugging long prompts and RAG pipelines in raw text editors hides which context
 - **Compile & budget context visually:** Topological DAG compilation (System → Context → Memory → Prompt) with real-time token budgeting and non-destructive node muting.
 - **Measure exact influence:** One-click **leave-one-out ablation** scores every upstream node and renders D3 perceptual (`Inferno` / `Turbo` / `Classic`) token attention heatmaps directly inside each card and along glowing signal edges.
 - **Prune hallucinations & inspect KV reuse:** Streams token logprobs, flags low-confidence tokens (`p < 0.35`) with one-click undoable pruning, and visualizes prefix reuse in a **RadixAttention KV-cache tree**.
-- **Fork, diff, time-travel & evaluate:** Spawn side-by-side A/B `DiffForkNode` comparisons, scrub across SQLite branch lineage in a floating Time-Travel bar, and run weighted Case × Target regression eval suites with CI gating.
+- **Fork, diff, time-travel & evaluate:** Spawn side-by-side A/B `DiffForkNode` comparisons, scrub across SQLite branch lineage in a floating Time-Travel bar, run weighted Case × Target regression eval suites with flakiness stats, paginated history & CI gating, and copy compiled prompts as **cURL / Python / TypeScript**.
+- **Starter templates & JSON import:** Load built-in presets (*RAG Hallucination Debug*, *Prompt Injection Guardrail*, *Codebase Context Packing*) or paste OpenAI/Groq/Ollama `messages` JSON directly onto the canvas.
 - **Switch themes & dimensions:** Toggle between **Obsidian Atelier** (dark glassmorphic HUD) and a **50/50 pure black & white brutalist** light mode, or flip the entire graph into an interactive **React Three Fiber 3D spatial view**.
 - **Works anywhere:** Supports live **Google Gemini API**, **Groq Cloud API**, local **Ollama**, optional `llama-cpp-python`, and a zero-dependency **deterministic fallback** engine for instant demos.
 
@@ -42,7 +43,7 @@ Debugging long prompts and RAG pipelines in raw text editors hides which context
 | Automated eval matrix & CI regression gate | Yes | Yes | Yes |
 | Zero-cost offline deterministic fallback mode | Yes | — | — |
 
-> **Transparency on telemetry:** Native token `logprobs` are parsed when returned by Ollama. When running Gemini, Groq, or offline fallback (or Ollama builds without logprobs), displayed token probabilities and the in-memory RadixAttention prefix tree are **heuristic / simulated** visualizations rather than raw GPU KV-cache tensors.
+> **Transparency on telemetry:** Native token `logprobs` are parsed when returned by Ollama or supported Groq models (with automatic HTTP 400 retry fallback). When running Gemini, offline fallback, or models without native logprobs, displayed token probabilities and the in-memory RadixAttention prefix tree are **heuristic / simulated** visualizations rather than raw GPU KV-cache tensors.
 
 ---
 

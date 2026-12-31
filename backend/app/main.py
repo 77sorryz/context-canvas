@@ -16,16 +16,26 @@ from fastapi.staticfiles import StaticFiles
 
 def _load_local_dotenv() -> None:
     """Load key=value pairs from repo-root .env into os.environ without overriding existing vars."""
+    if os.getenv("LOOM_SKIP_DOTENV", "").strip() in ("1", "true", "yes"):
+        return
     env_path = Path(__file__).resolve().parents[2] / ".env"
     if not env_path.is_file():
         return
     for raw_line in env_path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
             continue
         key, val = line.split("=", 1)
         key = key.strip()
-        val = val.strip().strip('"').strip("'")
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1].replace(f"\\{val[0]}", val[0])
+        elif " #" in val:
+            val = val.split(" #", 1)[0].rstrip()
         if key:
             os.environ.setdefault(key, val)
 
