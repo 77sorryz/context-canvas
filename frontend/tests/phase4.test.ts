@@ -5,6 +5,7 @@ import {
   buildLocalTimelineFallback,
   clampScrubIndex,
   computeTimelineLayout,
+  formatShortTimestamp,
   formatTokenDelta,
   getBranchColor,
 } from '../src/utils/timelineMath';
@@ -164,6 +165,49 @@ afterEach(() => {
 });
 
 describe('timelineMath pure layout & fallback utilities', () => {
+  it('formats timestamps with an explicit UTC timezone', () => {
+  assert.equal(
+    formatShortTimestamp('2026-12-22T10:02:00Z'),
+    '12-22 10:02 UTC'
+  );
+});
+it('sorts snapshots by timestamp and reserves lane zero without main', () => {
+  const snapshots: SnapshotSummary[] = [
+    {
+      workspace_id: 'ws_01',
+      snapshot_id: 'snap_later',
+      parent_id: null,
+      branch_name: 'exp/b',
+      label: 'Later',
+      commit_message: 'Later snapshot',
+      timestamp: '2026-12-22T10:02:00Z',
+      total_tokens: 70,
+      node_count: 4,
+      edge_count: 3,
+    },
+    {
+      workspace_id: 'ws_01',
+      snapshot_id: 'snap_earlier',
+      parent_id: null,
+      branch_name: 'exp/a',
+      label: 'Earlier',
+      commit_message: 'Earlier snapshot',
+      timestamp: '2026-12-22T10:00:00Z',
+      total_tokens: 98,
+      node_count: 4,
+      edge_count: 3,
+    },
+  ];
+
+  const built = buildLocalTimelineFallback(snapshots);
+
+  assert.deepEqual(
+    built.timeline.map((entry) => entry.snapshot_id),
+    ['snap_earlier', 'snap_later']
+  );
+  assert.equal(built.timeline[0].lane, 1);
+  assert.equal(built.timeline[1].lane, 2);
+});
   it('assigns deterministic colors, clamps scrub indices, and formats token deltas', () => {
     assert.equal(getBranchColor('main', 0), '#00F0FF');
     assert.notEqual(getBranchColor('exp/a', 1), '#00F0FF');
