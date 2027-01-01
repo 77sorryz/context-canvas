@@ -414,3 +414,166 @@ describe('useGraphStore Phase 4 time-travel scrubbing & branch lifecycle', () =>
     assert.equal(afterDelete.activeSnapshotId, 'snap_005');
   });
 });
+
+describe('overlapping store requests', () => {
+  for (const action of ['loadSnapshot', 'checkoutBranch'] as const) {
+    it(`${action} keeps the newest canvas when the first response arrives last`, async () => {
+      const first = Promise.withResolvers<Response>();
+      let compiles = 0;
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        if (url === '/api/compile') {
+          compiles++;
+          return makeJsonResponse({ total_context_tokens: 45 });
+        }
+        if (url.includes('/timeline?')) return makeJsonResponse(makeSampleTimeline());
+        if (url.includes('/snapshots?')) return makeJsonResponse({ snapshots: [], branches: [] });
+        const id = init?.body ? JSON.parse(String(init.body)).branch_name : url.split('/').pop();
+        return id === 'old'
+          ? first.promise
+          : makeJsonResponse(makeSnapshotPayload('snap_006', 'new', 'Latest'));
+      };
+
+      const load = useGraphStore.getState()[action];
+      const slow = load('old');
+      await load('new');
+      assert.equal(useGraphStore.getState().isLedgerLoading, false);
+      first.resolve(makeJsonResponse(makeSnapshotPayload('snap_004', 'old', 'Stale')));
+      await slow;
+
+      const state = useGraphStore.getState();
+      assert.equal(state.activeSnapshotId, 'snap_006');
+      assert.equal(state.activeBranch, 'new');
+      assert.equal(state.nodes.find((n) => n.id === 'node_prompt_1')?.data.content, 'Latest');
+      assert.equal(compiles, 1);
+    });
+
+    it(`a timeline scrub supersedes a pending ${action}`, async () => {
+      const first = Promise.withResolvers<Response>();
+      useGraphStore.setState({ timelineEntries: makeSampleTimeline().timeline });
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.endsWith('/old') || url.endsWith('/checkout')) return first.promise;
+        if (url.endsWith('/snap_006')) {
+          return makeJsonResponse(makeSnapshotPayload('snap_006', 'new', 'Preview'));
+        }
+        throw new Error(`Unexpected follow-up: ${url}`);
+      };
+      const store = useGraphStore.getState();
+      const old = store[action]('old');
+      await store.scrubToIndex(2);
+      const preview = useGraphStore.getState();
+      first.resolve(makeJsonResponse(makeSnapshotPayload('snap_004', 'old', 'Stale')));
+      await old;
+
+      const state = useGraphStore.getState();
+      assert.equal(state.activeSnapshotId, 'snap_006');
+      assert.equal(state.timeTravelSnapshotId, 'snap_006');
+      assert.equal(state.nodes, preview.nodes);
+      assert.equal(preview.isLedgerLoading, false);
+    });
+
+    it(`${action} invalidates a scrub immediately, before its own response`, async () => {
+      const scrub = Promise.withResolvers<Response>();
+      const next = Promise.withResolvers<Response>();
+      globalThis.fetch = async (input) => String(input).endsWith('/snap_006')
+        ? scrub.promise
+        : next.promise;
+      useGraphStore.setState({ timelineEntries: makeSampleTimeline().timeline });
+      const store = useGraphStore.getState();
+      const old = store.scrubToIndex(2);
+      const current = store[action]('new');
+      scrub.resolve(makeJsonResponse(makeSnapshotPayload('snap_006', 'old', 'Stale')));
+      await old;
+      const pending = useGraphStore.getState();
+      next.resolve(makeJsonResponse({}, 404));
+      await current;
+      assert.equal(pending.nodes, store.nodes);
+      assert.equal(pending.isLedgerLoading, true);
+      const failed = useGraphStore.getState();
+      store.applyTimeTravelSnapshot();
+      assert.equal(useGraphStore.getState().activeSnapshotId, store.activeSnapshotId);
+      assert.equal(failed.ledgerError, 'HTTP 404');
+      assert.equal(failed.isTimeTraveling, false);
+      assert.equal(failed.timeTravelSnapshotId, null);
+      assert.equal(failed.liveWorkingBuffer, null);
+      assert.equal(failed.timeTravelIndex, store.timeTravelIndex);
+    });
+
+    it(`failed ${action} keeps an already hydrated preview when it cancels another scrub`, async () => {
+      const delayed = Promise.withResolvers<Response>();
+      useGraphStore.setState({ timelineEntries: makeSampleTimeline().timeline });
+      globalThis.fetch = async (input) => {
+        if (String(input).endsWith('/snap_005')) {
+          return makeJsonResponse(makeSnapshotPayload('snap_005', 'main', 'Loaded'));
+        }
+        if (String(input).endsWith('/snap_006')) return delayed.promise;
+        return makeJsonResponse({}, 404);
+      };
+      const store = useGraphStore.getState();
+      await store.scrubToIndex(1);
+      const preview = useGraphStore.getState();
+      const pending = store.scrubToIndex(2);
+      await store[action]('missing');
+      delayed.resolve(makeJsonResponse(makeSnapshotPayload('snap_006', 'other', 'Late')));
+      await pending;
+
+      const state = useGraphStore.getState();
+      assert.equal(state.timeTravelSnapshotId, 'snap_005');
+      assert.equal(state.timeTravelIndex, 1);
+      assert.equal(state.isTimeTraveling, true);
+      assert.equal(state.liveWorkingBuffer, preview.liveWorkingBuffer);
+      assert.equal(state.nodes, preview.nodes);
+      store.applyTimeTravelSnapshot();
+      assert.equal(useGraphStore.getState().activeSnapshotId, 'snap_005');
+    });
+  }
+
+  it('ignores a stale checkout failure without clearing a pending snapshot load', async () => {
+    const branch = Promise.withResolvers<Response>();
+    const snapshot = Promise.withResolvers<Response>();
+    globalThis.fetch = async (input) =>
+      String(input).includes('/checkout') ? branch.promise : snapshot.promise;
+    const store = useGraphStore.getState();
+    const old = store.checkoutBranch('old');
+    const current = store.loadSnapshot('new');
+    branch.reject(new Error('stale'));
+    await old;
+    const pending = useGraphStore.getState();
+    snapshot.resolve(makeJsonResponse({}, 404));
+    await current;
+    assert.equal(pending.isLedgerLoading, true);
+    assert.equal(pending.ledgerError, null);
+    assert.equal(useGraphStore.getState().ledgerError, 'HTTP 404');
+    assert.equal(useGraphStore.getState().isLedgerLoading, false);
+  });
+
+  it('keeps the ledger busy until independent list and diff requests finish', async () => {
+    const list = Promise.withResolvers<Response>();
+    globalThis.fetch = async (input) =>
+      String(input).endsWith('/diff') ? makeJsonResponse({ base_snapshot_id: 'a' }) : list.promise;
+    const store = useGraphStore.getState();
+    const pending = store.fetchSnapshots();
+    await store.diffSnapshotAgainstLive('a');
+    const loading = useGraphStore.getState().isLedgerLoading;
+    list.resolve(makeJsonResponse({ snapshots: [], branches: ['main'] }));
+    await pending;
+    assert.equal(loading, true);
+    assert.equal(useGraphStore.getState().isLedgerLoading, false);
+    assert.equal(useGraphStore.getState().snapshotDiff?.base_snapshot_id, 'a');
+  });
+});
+
+it('does not reapply a pending snapshot after a graph reset', async () => {
+  const snapshot = Promise.withResolvers<Response>();
+  globalThis.fetch = () => snapshot.promise;
+  const store = useGraphStore.getState();
+  const pending = store.loadSnapshot('discarded');
+  store.resetGraph();
+  const reset = useGraphStore.getState();
+  snapshot.resolve(makeJsonResponse(makeSnapshotPayload('discarded', 'old', 'Stale')));
+  await pending;
+  assert.equal(reset.isLedgerLoading, false);
+  assert.equal(useGraphStore.getState().activeSnapshotId, reset.activeSnapshotId);
+  assert.equal(useGraphStore.getState().nodes, reset.nodes);
+});

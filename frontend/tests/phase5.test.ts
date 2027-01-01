@@ -290,6 +290,7 @@ describe('useGraphStore Phase 5 eval state & actions', () => {
       evalRuns: [],
       activeEvalRun: null,
       evalComparison: null,
+      evalGateResult: null,
       isEvalLoading: false,
       isEvalRunning: false,
       evalError: null,
@@ -298,6 +299,46 @@ describe('useGraphStore Phase 5 eval state & actions', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  it('keeps a newer comparison when an older gate arrives last', async () => {
+    const gate = Promise.withResolvers<Response>();
+    globalThis.fetch = async (input) => String(input).endsWith('/gate')
+      ? gate.promise
+      : makeJsonResponse({ candidate_run_id: 'new' });
+    const store = useGraphStore.getState();
+    const old = store.evaluateRegressionGate({ baselineRunId: 'base', candidateRunId: 'old' });
+    await store.compareEvalRuns('base', 'new');
+    gate.resolve(makeJsonResponse({ comparison: { candidate_run_id: 'old' } }));
+    assert.equal(await old, null);
+    assert.equal(useGraphStore.getState().evalComparison?.candidate_run_id, 'new');
+    assert.equal(useGraphStore.getState().isEvalLoading, false);
+  });
+
+  it('keeps a newer gate and its comparison when an older comparison arrives last', async () => {
+    const first = Promise.withResolvers<Response>();
+    const gate = { passed: false, comparison: { candidate_run_id: 'new' } };
+    globalThis.fetch = async (input) => String(input).endsWith('/gate')
+      ? makeJsonResponse(gate)
+      : first.promise;
+    const store = useGraphStore.getState();
+    const old = store.compareEvalRuns('base', 'old');
+    await store.evaluateRegressionGate({ baselineRunId: 'base', candidateRunId: 'new' });
+    first.resolve(makeJsonResponse({ candidate_run_id: 'old' }));
+    await old;
+    assert.deepEqual(useGraphStore.getState().evalGateResult, gate);
+    assert.deepEqual(useGraphStore.getState().evalComparison, gate.comparison);
+  });
+
+  it('discards the previous gate when a standalone comparison replaces its results', async () => {
+    globalThis.fetch = async (input) => String(input).endsWith('/gate')
+      ? makeJsonResponse({ passed: false, comparison: { candidate_run_id: 'old' } })
+      : makeJsonResponse({ candidate_run_id: 'new' });
+    const store = useGraphStore.getState();
+    await store.evaluateRegressionGate({ baselineRunId: 'base', candidateRunId: 'old' });
+    await store.compareEvalRuns('base', 'new');
+    assert.equal(useGraphStore.getState().evalComparison?.candidate_run_id, 'new');
+    assert.equal(useGraphStore.getState().evalGateResult, null);
   });
 
   it('keeps EvalDrawer and LedgerDrawer mutually exclusive', async () => {

@@ -59,11 +59,46 @@ const streamControllers = new Map<string, AbortController>();
 const MAX_SNAPSHOT_CACHE_SIZE = 40;
 const snapshotPayloadCache = new Map<string, GraphSnapshot>();
 let latestScrubSeq = 0;
+let indexBeforeScrub: number | null = null;
 let latestCompileSeq = 0;
 let latestAttributionSeq = 0;
 const latestDiffSeqByNode = new Map<string, number>();
 let attributionController: AbortController | null = null;
 let activeStreamPauseCount = 0;
+
+// Reads that update the same view supersede one another. Independent views
+// and mutations each keep the shared loading indicator alive until they finish.
+function requestGroup<Key extends string>() {
+  const active = new Map<Key | symbol, symbol>();
+  // Both cancel and finish return whether another request is still loading.
+  function cancel(...keys: (Key | symbol)[]) {
+    for (const key of keys) active.delete(key);
+    return active.size > 0;
+  }
+  function begin(key: Key | symbol = Symbol()) {
+    const token = Symbol();
+    active.set(key, token);
+    const current = () => active.get(key) === token;
+    return { current, finish: () => (current() ? cancel(key) : active.size > 0) };
+  }
+  return { begin, cancel };
+}
+
+const ledgerRequests = requestGroup<'canvas' | 'snapshots' | 'diff'>();
+const evalRequests = requestGroup<'suites' | 'run' | 'comparison'>();
+let latestTimelineSeq = 0;
+let latestEvalRunsSeq = 0;
+let latestEvalStatsSeq = 0;
+let latestRadixSeq = 0;
+
+// The slider moves immediately for keyboard stepping and playback, but the
+// preview identity must always refer to the nodes actually on the canvas.
+function cancelScrub() {
+  latestScrubSeq += 1;
+  const timeTravelIndex = indexBeforeScrub;
+  indexBeforeScrub = null;
+  return timeTravelIndex === null ? {} : { timeTravelIndex };
+}
 
 function cacheSnapshotPayload(snap: GraphSnapshot): void {
   if (snapshotPayloadCache.has(snap.snapshot_id)) {
@@ -819,11 +854,13 @@ export const useGraphStore = create<GraphState>()(
   resetGraph: () => {
     abortAllStreams();
     snapshotPayloadCache.clear();
-    latestScrubSeq += 1;
+    cancelScrub();
     useGraphStore.temporal.getState().clear();
     set({
       nodes: INITIAL_NODES,
       edges: INITIAL_EDGES,
+      isLedgerLoading: ledgerRequests.cancel('canvas', 'diff'),
+      isEvalLoading: evalRequests.cancel('comparison'),
       selectedNodeId: null,
       compileResult: null,
       totalTokens: calculateTokens(INITIAL_NODES),
@@ -849,7 +886,6 @@ export const useGraphStore = create<GraphState>()(
 
   loadTemplateGraph: (nodes, edges) => {
     abortAllStreams();
-    latestScrubSeq += 1;
     useGraphStore.temporal.getState().clear();
     const clonedNodes = nodes.map((n) => ({
       ...n,
@@ -861,8 +897,10 @@ export const useGraphStore = create<GraphState>()(
       data: e.data ? { ...e.data } : undefined,
     }));
     set({
+      ...cancelScrub(),
       nodes: clonedNodes,
       edges: clonedEdges,
+      isLedgerLoading: ledgerRequests.cancel('canvas', 'diff'),
       selectedNodeId: null,
       compileResult: null,
       totalTokens: calculateTokens(clonedNodes),
@@ -1179,6 +1217,7 @@ export const useGraphStore = create<GraphState>()(
 
   fetchSnapshots: async (branchFilter = null) => {
     const { workspaceId } = get();
+    const request = ledgerRequests.begin('snapshots');
     set({ isLedgerLoading: true, ledgerError: null });
     try {
       const params = new URLSearchParams({ workspace_id: workspaceId });
@@ -1189,15 +1228,17 @@ export const useGraphStore = create<GraphState>()(
         snapshots: SnapshotSummary[];
         branches: string[];
       };
+      if (!request.current()) return;
       set((state) => ({
         snapshots: data.snapshots,
         totalSnapshotsCount: branchFilter ? state.totalSnapshotsCount : data.snapshots.length,
         branches: data.branches,
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
       }));
     } catch (err) {
+      if (!request.current()) return;
       set({
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
         ledgerError: err instanceof Error ? err.message : 'Unable to reach SQLite ledger API',
       });
     }
@@ -1214,6 +1255,7 @@ export const useGraphStore = create<GraphState>()(
       timeTravelSnapshotId,
       timelineBranchFilter,
     } = get();
+    const request = ledgerRequests.begin();
     set({ isLedgerLoading: true, ledgerError: null });
     try {
       const res = await fetch('/api/snapshots', {
@@ -1235,7 +1277,7 @@ export const useGraphStore = create<GraphState>()(
       set({
         activeSnapshotId: saved.snapshot_id,
         isDirty: false,
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
         isTimeTraveling: false,
         timeTravelSnapshotId: null,
         isPlayingTimeline: false,
@@ -1246,7 +1288,7 @@ export const useGraphStore = create<GraphState>()(
       return saved;
     } catch (err) {
       set({
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
         ledgerError: err instanceof Error ? err.message : 'Failed to save snapshot',
       });
       return null;
@@ -1254,7 +1296,9 @@ export const useGraphStore = create<GraphState>()(
   },
 
   loadSnapshot: async (snapshotId) => {
+    const request = ledgerRequests.begin('canvas');
     set({
+      ...cancelScrub(),
       isLedgerLoading: true,
       ledgerError: null,
     });
@@ -1262,8 +1306,8 @@ export const useGraphStore = create<GraphState>()(
       const res = await fetch(`/api/snapshots/${encodeURIComponent(snapshotId)}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const snap = (await res.json()) as GraphSnapshot;
+      if (!request.current()) return;
       abortAllStreams();
-      latestScrubSeq += 1;
       cacheSnapshotPayload(snap);
       useGraphStore.temporal.getState().clear();
       const hydrated = hydrateSnapshotPayload(snap);
@@ -1290,18 +1334,20 @@ export const useGraphStore = create<GraphState>()(
         activeInferenceMode: hydrated.inferenceMode,
         lastFallbackReason: hydrated.fallbackReason,
         isDirty: false,
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
       });
       await get().compileGraph();
     } catch (err) {
+      if (!request.current()) return;
       set({
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
         ledgerError: err instanceof Error ? err.message : 'Failed to load snapshot',
       });
     }
   },
 
   forkSnapshotBranch: async (snapshotId, branchName, commitMessage) => {
+    const request = ledgerRequests.begin();
     set({ isLedgerLoading: true, ledgerError: null });
     try {
       const res = await fetch(`/api/snapshots/${encodeURIComponent(snapshotId)}/fork`, {
@@ -1319,7 +1365,7 @@ export const useGraphStore = create<GraphState>()(
         activeBranch: forked.branch_name || branchName,
         activeSnapshotId: forked.snapshot_id,
         isDirty: false,
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
         isTimeTraveling: false,
         timeTravelSnapshotId: null,
         isPlayingTimeline: false,
@@ -1330,13 +1376,14 @@ export const useGraphStore = create<GraphState>()(
       await get().fetchTimeline(null);
     } catch (err) {
       set({
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
         ledgerError: err instanceof Error ? err.message : 'Failed to fork snapshot branch',
       });
     }
   },
 
   deleteSnapshot: async (snapshotId) => {
+    const request = ledgerRequests.begin();
     set({ isLedgerLoading: true, ledgerError: null });
     try {
       const res = await fetch(`/api/snapshots/${encodeURIComponent(snapshotId)}`, {
@@ -1354,14 +1401,16 @@ export const useGraphStore = create<GraphState>()(
       await get().fetchTimeline(get().timelineBranchFilter);
     } catch (err) {
       set({
-        isLedgerLoading: false,
         ledgerError: err instanceof Error ? err.message : 'Failed to delete snapshot',
       });
+    } finally {
+      set({ isLedgerLoading: request.finish() });
     }
   },
 
   diffSnapshotAgainstLive: async (baseSnapshotId) => {
     const { nodes, edges, maxContextLimit } = get();
+    const request = ledgerRequests.begin('diff');
     set({ isLedgerLoading: true, ledgerError: null });
     try {
       const res = await fetch('/api/snapshots/diff', {
@@ -1376,19 +1425,24 @@ export const useGraphStore = create<GraphState>()(
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const diff = (await res.json()) as SnapshotDiffResponse;
+      if (!request.current()) return;
       set({
         snapshotDiff: diff,
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
       });
     } catch (err) {
+      if (!request.current()) return;
       set({
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
         ledgerError: err instanceof Error ? err.message : 'Failed to compute snapshot diff',
       });
     }
   },
 
-  clearSnapshotDiff: () => set({ snapshotDiff: null }),
+  clearSnapshotDiff: () => set({
+    snapshotDiff: null,
+    isLedgerLoading: ledgerRequests.cancel('diff'),
+  }),
 
   stopLLMStream: (nodeId) => {
     const existing = streamControllers.get(nodeId);
@@ -1802,6 +1856,7 @@ export const useGraphStore = create<GraphState>()(
   },
 
   fetchTimeline: async (branchFilter) => {
+    const seq = ++latestTimelineSeq;
     const { workspaceId, activeBranch, snapshots } = get();
     const resolvedFilter =
       branchFilter === undefined ? get().timelineBranchFilter : branchFilter;
@@ -1812,6 +1867,7 @@ export const useGraphStore = create<GraphState>()(
       const res = await fetch(`/api/snapshots/timeline?${params.toString()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as SnapshotTimelineResponse;
+      if (seq !== latestTimelineSeq) return;
       const currentTargetId = get().isTimeTraveling
         ? get().timeTravelSnapshotId
         : get().activeSnapshotId;
@@ -1828,6 +1884,7 @@ export const useGraphStore = create<GraphState>()(
         isTimelineLoading: false,
       });
     } catch (err) {
+      if (seq !== latestTimelineSeq) return;
       // Graceful local fallback from already-loaded snapshots
       const fallback = buildLocalTimelineFallback(
         snapshots,
@@ -1868,6 +1925,7 @@ export const useGraphStore = create<GraphState>()(
     if (!entry) return;
 
     const seq = ++latestScrubSeq;
+    indexBeforeScrub ??= get().timeTravelIndex;
     abortAllStreams();
 
     // Capture live working canvas once when entering time-travel preview
@@ -1890,10 +1948,8 @@ export const useGraphStore = create<GraphState>()(
     set({
       streamingNodeIds: {},
       attributingNodeId: null,
-      liveWorkingBuffer: buffer,
-      isTimeTraveling: true,
+      isLedgerLoading: ledgerRequests.cancel('canvas'),
       timeTravelIndex: clamped,
-      timeTravelSnapshotId: entry.snapshot_id,
     });
 
     try {
@@ -1902,13 +1958,16 @@ export const useGraphStore = create<GraphState>()(
         const res = await fetch(`/api/snapshots/${encodeURIComponent(entry.snapshot_id)}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         snap = (await res.json()) as GraphSnapshot;
+        if (seq !== latestScrubSeq) return;
         cacheSnapshotPayload(snap);
       }
 
-      if (seq !== latestScrubSeq) return;
-
       const hydrated = hydrateSnapshotPayload(snap);
+      indexBeforeScrub = null;
       set({
+        liveWorkingBuffer: buffer,
+        isTimeTraveling: true,
+        timeTravelSnapshotId: snap.snapshot_id,
         nodes: hydrated.nodes,
         edges: hydrated.edges,
         selectedNodeId: null,
@@ -1924,6 +1983,7 @@ export const useGraphStore = create<GraphState>()(
     } catch (err) {
       if (seq !== latestScrubSeq) return;
       set({
+        ...cancelScrub(),
         isPlayingTimeline: false,
         ledgerError: err instanceof Error ? err.message : 'Failed to load snapshot for scrub',
       });
@@ -1931,13 +1991,16 @@ export const useGraphStore = create<GraphState>()(
   },
 
   scrubToSnapshot: async (snapshotId) => {
+    const seq = latestScrubSeq;
     set({ isTimelineOpen: true, isPlayingTimeline: false });
     if (get().timelineEntries.length === 0) {
       await get().fetchTimeline(get().timelineBranchFilter);
+      if (seq !== latestScrubSeq) return;
     }
     let idx = get().timelineEntries.findIndex((e) => e.snapshot_id === snapshotId);
     if (idx < 0 && get().timelineBranchFilter !== null) {
       await get().fetchTimeline(null);
+      if (seq !== latestScrubSeq) return;
       idx = get().timelineEntries.findIndex((e) => e.snapshot_id === snapshotId);
     }
     if (idx >= 0) {
@@ -1973,10 +2036,11 @@ export const useGraphStore = create<GraphState>()(
 
   returnToLive: () => {
     abortAllStreams();
-    latestScrubSeq += 1;
+    const previousIndex = cancelScrub();
     const { liveWorkingBuffer, timelineEntries } = get();
     if (!liveWorkingBuffer) {
       set({
+        ...previousIndex,
         isTimeTraveling: false,
         timeTravelSnapshotId: null,
         isPlayingTimeline: false,
@@ -2012,13 +2076,15 @@ export const useGraphStore = create<GraphState>()(
 
   applyTimeTravelSnapshot: () => {
     const { timeTravelSnapshotId } = get();
+    if (!timeTravelSnapshotId) return;
     set({
+      ...cancelScrub(),
       isTimeTraveling: false,
       timeTravelSnapshotId: null,
       isPlayingTimeline: false,
       liveWorkingBuffer: null,
       isDirty: false,
-      activeSnapshotId: timeTravelSnapshotId ?? get().activeSnapshotId,
+      activeSnapshotId: timeTravelSnapshotId,
     });
     void get().compileGraph();
   },
@@ -2034,6 +2100,7 @@ export const useGraphStore = create<GraphState>()(
     if (!timeTravelSnapshotId) return;
     const targetNodes = liveWorkingBuffer ? liveWorkingBuffer.nodes : nodes;
     const targetEdges = liveWorkingBuffer ? liveWorkingBuffer.edges : edges;
+    const request = ledgerRequests.begin('diff');
     set({ isLedgerLoading: true, ledgerError: null, isLedgerOpen: true, isEvalOpen: false });
     try {
       const res = await fetch('/api/snapshots/diff', {
@@ -2048,13 +2115,15 @@ export const useGraphStore = create<GraphState>()(
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const diff = (await res.json()) as SnapshotDiffResponse;
+      if (!request.current()) return;
       set({
         snapshotDiff: diff,
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
       });
     } catch (err) {
+      if (!request.current()) return;
       set({
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
         ledgerError: err instanceof Error ? err.message : 'Failed to diff scrubbed snapshot',
       });
     }
@@ -2062,7 +2131,9 @@ export const useGraphStore = create<GraphState>()(
 
   checkoutBranch: async (branchName) => {
     const { workspaceId } = get();
+    const request = ledgerRequests.begin('canvas');
     set({
+      ...cancelScrub(),
       isLedgerLoading: true,
       ledgerError: null,
     });
@@ -2077,8 +2148,8 @@ export const useGraphStore = create<GraphState>()(
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const head = (await res.json()) as GraphSnapshot;
+      if (!request.current()) return;
       abortAllStreams();
-      latestScrubSeq += 1;
       cacheSnapshotPayload(head);
       useGraphStore.temporal.getState().clear();
       const hydrated = hydrateSnapshotPayload(head);
@@ -2100,16 +2171,18 @@ export const useGraphStore = create<GraphState>()(
         timeTravelSnapshotId: null,
         liveWorkingBuffer: null,
         isDirty: false,
-        isLedgerLoading: false,
       });
       await get().fetchSnapshots();
+      if (!request.current()) return;
       await get().fetchTimeline(get().timelineBranchFilter);
-      await get().compileGraph();
+      if (request.current()) await get().compileGraph();
     } catch (err) {
+      if (!request.current()) return;
       set({
-        isLedgerLoading: false,
         ledgerError: err instanceof Error ? err.message : 'Failed to checkout branch',
       });
+    } finally {
+      if (request.current()) set({ isLedgerLoading: request.finish() });
     }
   },
 
@@ -2117,6 +2190,7 @@ export const useGraphStore = create<GraphState>()(
     const { workspaceId, activeBranch, timelineBranchFilter } = get();
     const cleanNew = newName.trim();
     if (!cleanNew) return false;
+    const request = ledgerRequests.begin();
     set({ isLedgerLoading: true, ledgerError: null });
     try {
       const res = await fetch('/api/branches/rename', {
@@ -2134,7 +2208,7 @@ export const useGraphStore = create<GraphState>()(
         activeBranch: activeBranch === oldName ? cleanNew : activeBranch,
         timelineBranchFilter:
           timelineBranchFilter === oldName ? cleanNew : timelineBranchFilter,
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
       });
       await get().fetchSnapshots();
       await get().fetchTimeline(
@@ -2143,7 +2217,7 @@ export const useGraphStore = create<GraphState>()(
       return true;
     } catch (err) {
       set({
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
         ledgerError: err instanceof Error ? err.message : 'Failed to rename branch',
       });
       return false;
@@ -2152,6 +2226,7 @@ export const useGraphStore = create<GraphState>()(
 
   deleteBranch: async (branchName) => {
     const { workspaceId, activeBranch, timelineBranchFilter } = get();
+    const request = ledgerRequests.begin();
     set({ isLedgerLoading: true, ledgerError: null });
     try {
       const params = new URLSearchParams({
@@ -2176,7 +2251,7 @@ export const useGraphStore = create<GraphState>()(
       set({
         activeBranch: currentWasOnDeleted ? data.active_branch : activeBranch,
         timelineBranchFilter: nextFilter,
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
         ...(liveWasOnDeleted
           ? {
               isTimeTraveling: false,
@@ -2194,7 +2269,7 @@ export const useGraphStore = create<GraphState>()(
       return true;
     } catch (err) {
       set({
-        isLedgerLoading: false,
+        isLedgerLoading: request.finish(),
         ledgerError: err instanceof Error ? err.message : 'Failed to delete branch',
       });
       return false;
@@ -2217,13 +2292,16 @@ export const useGraphStore = create<GraphState>()(
   selectEvalSuite: (suiteId) => set({ selectedEvalSuiteId: suiteId }),
 
   fetchEvalSuites: async () => {
-    const { workspaceId, selectedEvalSuiteId } = get();
+    const { workspaceId } = get();
+    const request = evalRequests.begin('suites');
     set({ isEvalLoading: true, evalError: null });
     try {
       const params = new URLSearchParams({ workspace_id: workspaceId });
       const res = await fetch(`/api/evals/suites?${params.toString()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as EvalSuiteListResponse;
+      if (!request.current()) return;
+      const { selectedEvalSuiteId } = get();
       const stillExists =
         selectedEvalSuiteId &&
         data.suites.some((s) => s.suite_id === selectedEvalSuiteId);
@@ -2232,11 +2310,12 @@ export const useGraphStore = create<GraphState>()(
         selectedEvalSuiteId: stillExists
           ? selectedEvalSuiteId
           : data.suites[0]?.suite_id ?? null,
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
       });
     } catch (err) {
+      if (!request.current()) return;
       set({
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
         evalError: err instanceof Error ? err.message : 'Failed to load eval suites',
       });
     }
@@ -2244,6 +2323,7 @@ export const useGraphStore = create<GraphState>()(
 
   createEvalSuite: async (payload) => {
     const { workspaceId } = get();
+    const request = evalRequests.begin();
     set({ isEvalLoading: true, evalError: null });
     try {
       const res = await fetch('/api/evals/suites', {
@@ -2259,12 +2339,12 @@ export const useGraphStore = create<GraphState>()(
       set((state) => ({
         evalSuites: [created, ...state.evalSuites.filter((s) => s.suite_id !== created.suite_id)],
         selectedEvalSuiteId: created.suite_id,
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
       }));
       return created;
     } catch (err) {
       set({
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
         evalError: err instanceof Error ? err.message : 'Failed to create eval suite',
       });
       return null;
@@ -2272,6 +2352,7 @@ export const useGraphStore = create<GraphState>()(
   },
 
   updateEvalSuite: async (suiteId, payload) => {
+    const request = evalRequests.begin();
     set({ isEvalLoading: true, evalError: null });
     try {
       const res = await fetch(`/api/evals/suites/${encodeURIComponent(suiteId)}`, {
@@ -2285,12 +2366,12 @@ export const useGraphStore = create<GraphState>()(
         evalSuites: state.evalSuites.map((s) =>
           s.suite_id === updated.suite_id ? updated : s
         ),
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
       }));
       return updated;
     } catch (err) {
       set({
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
         evalError: err instanceof Error ? err.message : 'Failed to update eval suite',
       });
       return null;
@@ -2298,6 +2379,7 @@ export const useGraphStore = create<GraphState>()(
   },
 
   deleteEvalSuite: async (suiteId) => {
+    const request = evalRequests.begin();
     set({ isEvalLoading: true, evalError: null });
     try {
       const res = await fetch(`/api/evals/suites/${encodeURIComponent(suiteId)}`, {
@@ -2312,13 +2394,13 @@ export const useGraphStore = create<GraphState>()(
             state.selectedEvalSuiteId === suiteId
               ? remaining[0]?.suite_id ?? null
               : state.selectedEvalSuiteId,
-          isEvalLoading: false,
+          isEvalLoading: request.finish(),
         };
       });
       return true;
     } catch (err) {
       set({
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
         evalError: err instanceof Error ? err.message : 'Failed to delete eval suite',
       });
       return false;
@@ -2394,6 +2476,7 @@ export const useGraphStore = create<GraphState>()(
   },
 
   fetchEvalRuns: async (suiteId, options) => {
+    const seq = ++latestEvalRunsSeq;
     const { workspaceId } = get();
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
@@ -2408,6 +2491,7 @@ export const useGraphStore = create<GraphState>()(
       const res = await fetch(`/api/evals/runs?${params.toString()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as EvalRunListResponse;
+      if (seq !== latestEvalRunsSeq) return;
       set((state) => {
         if (!append) {
           return {
@@ -2423,6 +2507,7 @@ export const useGraphStore = create<GraphState>()(
         };
       });
     } catch (err) {
+      if (seq !== latestEvalRunsSeq) return;
       set({
         evalError: err instanceof Error ? err.message : 'Failed to load eval run history',
       });
@@ -2430,21 +2515,25 @@ export const useGraphStore = create<GraphState>()(
   },
 
   loadEvalRun: async (runId) => {
+    const request = evalRequests.begin('run');
     set({ isEvalLoading: true, evalError: null });
     try {
       const res = await fetch(`/api/evals/runs/${encodeURIComponent(runId)}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const run = (await res.json()) as EvalRun;
-      set({ activeEvalRun: run, isEvalLoading: false });
+      if (!request.current()) return;
+      set({ activeEvalRun: run, isEvalLoading: request.finish() });
     } catch (err) {
+      if (!request.current()) return;
       set({
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
         evalError: err instanceof Error ? err.message : 'Failed to load eval run',
       });
     }
   },
 
   deleteEvalRun: async (runId) => {
+    const request = evalRequests.begin();
     set({ isEvalLoading: true, evalError: null });
     try {
       const res = await fetch(`/api/evals/runs/${encodeURIComponent(runId)}`, { method: 'DELETE' });
@@ -2459,12 +2548,12 @@ export const useGraphStore = create<GraphState>()(
           state.evalComparison?.candidate_run_id === runId
             ? null
             : state.evalComparison,
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
       }));
       return true;
     } catch (err) {
       set({
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
         evalError: err instanceof Error ? err.message : 'Failed to delete eval run',
       });
       return false;
@@ -2472,6 +2561,7 @@ export const useGraphStore = create<GraphState>()(
   },
 
   compareEvalRuns: async (baselineRunId, candidateRunId) => {
+    const request = evalRequests.begin('comparison');
     set({ isEvalLoading: true, evalError: null });
     try {
       const res = await fetch('/api/evals/compare', {
@@ -2484,18 +2574,25 @@ export const useGraphStore = create<GraphState>()(
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const comparison = (await res.json()) as EvalRunCompareResponse;
-      set({ evalComparison: comparison, isEvalLoading: false });
+      if (!request.current()) return;
+      set({ evalComparison: comparison, evalGateResult: null, isEvalLoading: request.finish() });
     } catch (err) {
+      if (!request.current()) return;
       set({
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
         evalError: err instanceof Error ? err.message : 'Failed to compare eval runs',
       });
     }
   },
 
-  clearEvalComparison: () => set({ evalComparison: null, evalGateResult: null }),
+  clearEvalComparison: () => set({
+    evalComparison: null,
+    evalGateResult: null,
+    isEvalLoading: evalRequests.cancel('comparison'),
+  }),
 
   duplicateEvalSuite: async (suiteId, newName) => {
+    const request = evalRequests.begin();
     set({ isEvalLoading: true, evalError: null });
     try {
       const res = await fetch(`/api/evals/suites/${encodeURIComponent(suiteId)}/duplicate`, {
@@ -2508,12 +2605,12 @@ export const useGraphStore = create<GraphState>()(
       set((state) => ({
         evalSuites: [cloned, ...state.evalSuites],
         selectedEvalSuiteId: cloned.suite_id,
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
       }));
       return cloned;
     } catch (err) {
       set({
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
         evalError: err instanceof Error ? err.message : 'Failed to duplicate eval suite',
       });
       return null;
@@ -2545,12 +2642,15 @@ export const useGraphStore = create<GraphState>()(
   },
 
   fetchEvalSuiteStats: async (suiteId) => {
+    const seq = ++latestEvalStatsSeq;
     try {
       const res = await fetch(`/api/evals/suites/${encodeURIComponent(suiteId)}/stats`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const stats = (await res.json()) as EvalSuiteStatsResponse;
+      if (seq !== latestEvalStatsSeq) return;
       set({ evalSuiteStats: stats });
     } catch (err) {
+      if (seq !== latestEvalStatsSeq) return;
       set({
         evalError: err instanceof Error ? err.message : 'Failed to fetch suite stats',
       });
@@ -2578,6 +2678,7 @@ export const useGraphStore = create<GraphState>()(
     minPassRate = 0,
     minAvgScore = 0,
   }) => {
+    const request = evalRequests.begin('comparison');
     set({ isEvalLoading: true, evalError: null });
     try {
       const res = await fetch('/api/evals/compare/gate', {
@@ -2593,15 +2694,17 @@ export const useGraphStore = create<GraphState>()(
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const gate = (await res.json()) as EvalRegressionGateResponse;
+      if (!request.current()) return null;
       set({
         evalGateResult: gate,
         evalComparison: gate.comparison,
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
       });
       return gate;
     } catch (err) {
+      if (!request.current()) return null;
       set({
-        isEvalLoading: false,
+        isEvalLoading: request.finish(),
         evalError: err instanceof Error ? err.message : 'Failed to evaluate regression gate',
       });
       return null;
@@ -2629,13 +2732,16 @@ export const useGraphStore = create<GraphState>()(
   setHeatmapPalette: (palette) => set({ heatmapPalette: palette }),
 
   fetchRadixTree: async () => {
+    const seq = ++latestRadixSeq;
     set({ isRadixLoading: true });
     try {
       const res = await fetch('/api/radix/tree');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const tree = (await res.json()) as RadixTreeResponse;
+      if (seq !== latestRadixSeq) return;
       set({ radixTree: tree, isRadixLoading: false });
     } catch {
+      if (seq !== latestRadixSeq) return;
       set({ isRadixLoading: false });
     }
   },
