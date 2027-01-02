@@ -288,6 +288,7 @@ describe('useGraphStore Phase 4 time-travel scrubbing & branch lifecycle', () =>
     }) as typeof fetch;
 
     // Make an uncommitted dirty edit before scrubbing
+    const originalNodes = useGraphStore.getState().nodes;
     useGraphStore.getState().updateNodeData('node_prompt_1', {
       content: 'Uncommitted live edit that must survive time-travel',
     });
@@ -333,6 +334,47 @@ describe('useGraphStore Phase 4 time-travel scrubbing & branch lifecycle', () =>
       state.nodes.find((n) => n.id === 'node_prompt_1')?.data.content,
       'Uncommitted live edit that must survive time-travel'
     );
+
+    // Undo and redo should move between live edits, never the preview.
+    state.undoGraph();
+    assert.ok(useGraphStore.getState().nodes === originalNodes);
+    state.redoGraph();
+    assert.ok(useGraphStore.getState().nodes === state.nodes);
+  });
+
+  it('clears undo and redo when a preview becomes the active snapshot', async () => {
+    globalThis.fetch = async (input) => String(input).endsWith('/api/compile')
+      ? makeJsonResponse({ total_context_tokens: 42 })
+      : makeJsonResponse(makeSnapshotPayload('snap_005', 'main', 'Applied prompt'));
+    useGraphStore.setState({ timelineEntries: makeSampleTimeline().timeline });
+    const store = useGraphStore.getState();
+    store.updateNodeData('node_prompt_1', { content: 'First edit' });
+    store.updateNodeData('node_prompt_1', { content: 'Second edit' });
+    store.undoGraph();
+
+    await store.scrubToIndex(1);
+    assert.ok(useGraphStore.temporal.getState().pastStates.length > 0);
+    assert.equal(useGraphStore.temporal.getState().futureStates.length, 1);
+    store.applyTimeTravelSnapshot();
+
+    assert.equal(useGraphStore.getState().activeSnapshotId, 'snap_005');
+    assert.equal(useGraphStore.temporal.getState().pastStates.length, 0);
+    assert.equal(useGraphStore.temporal.getState().futureStates.length, 0);
+  });
+
+  it('preserves an existing history pause across a preview', async () => {
+    globalThis.fetch = async () => makeJsonResponse(makeSnapshotPayload('snap_004', 'main', 'Preview'));
+    useGraphStore.setState({ timelineEntries: makeSampleTimeline().timeline });
+    const store = useGraphStore.getState();
+    useGraphStore.temporal.getState().pause();
+    try {
+      await store.scrubToIndex(0);
+      assert.equal(useGraphStore.temporal.getState().isTracking, false);
+      store.returnToLive();
+      assert.equal(useGraphStore.temporal.getState().isTracking, false);
+    } finally {
+      useGraphStore.temporal.getState().resume();
+    }
   });
 
   it('supports checkoutBranch, renameBranch, and deleteBranch while active & time-traveling', async () => {

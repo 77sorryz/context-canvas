@@ -320,6 +320,25 @@ describe('useGraphStore Phase 3 streaming, attribution, cleanup & Phase 1/2 cont
     assert.equal(llmNode.data.is_streaming, false);
   });
 
+  it('records an edit while a diff is pending but skips the diff result', async () => {
+    const store = useGraphStore.getState();
+    const diffId = store.addNode('diff_fork');
+    const response = Promise.withResolvers<Response>();
+    globalThis.fetch = async () => response.promise;
+    const before = useGraphStore.temporal.getState().pastStates.length;
+
+    const pending = store.syncAndDiffNode(diffId);
+    store.updateNodeData('node_prompt_1', { content: 'Edited during request' });
+    assert.equal(useGraphStore.temporal.getState().pastStates.length, before + 1);
+    response.resolve(makeJsonResponse({ token_delta: 3 }));
+    await pending;
+
+    const diff = useGraphStore.getState().nodes.find((n) => n.id === diffId);
+    assert.equal(diff?.data.token_delta, 3);
+    assert.equal(useGraphStore.temporal.getState().pastStates.length, before + 1);
+    assert.equal(useGraphStore.temporal.getState().isTracking, true);
+  });
+
   it('runAttribution omits baseline_output, updates upstream nodes/edges, and zeros muted nodes', async () => {
     const mutedId = useGraphStore.getState().addNode('context_chunk', { x: 60, y: 660 });
     useGraphStore.getState().updateNodeData(mutedId, {
@@ -422,8 +441,10 @@ describe('useGraphStore Phase 3 streaming, attribution, cleanup & Phase 1/2 cont
       });
     }) as typeof fetch;
 
+    const before = useGraphStore.temporal.getState().pastStates.length;
     await useGraphStore.getState().runAttribution('node_llm_1');
 
+    assert.equal(useGraphStore.temporal.getState().pastStates.length, before);
     assert.ok(capturedBody !== null);
     assert.equal('baseline_output' in capturedBody && capturedBody.baseline_output !== undefined, false);
 

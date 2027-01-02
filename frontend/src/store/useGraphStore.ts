@@ -113,6 +113,19 @@ function cacheSnapshotPayload(snap: GraphSnapshot): void {
   }
 }
 
+// Keep preview and derived data out of undo history without pausing across a request.
+function setWithoutHistory(
+  update: Partial<GraphState> | ((state: GraphState) => Partial<GraphState>)
+): void {
+  const { isTracking, pause, resume } = useGraphStore.temporal.getState();
+  if (isTracking) pause();
+  try {
+    useGraphStore.setState(update);
+  } finally {
+    if (isTracking) resume();
+  }
+}
+
 function pauseTemporalForStream(): void {
   activeStreamPauseCount += 1;
   if (activeStreamPauseCount === 1) {
@@ -144,8 +157,10 @@ function abortAllStreams(): void {
     useGraphStore.setState({ isCompiling: false });
   }
   latestDiffSeqByNode.clear();
-  activeStreamPauseCount = 0;
-  useGraphStore.temporal.getState().resume();
+  if (activeStreamPauseCount > 0) {
+    activeStreamPauseCount = 0;
+    useGraphStore.temporal.getState().resume();
+  }
 }
 
 export interface LiveWorkingBuffer {
@@ -1140,7 +1155,7 @@ export const useGraphStore = create<GraphState>()(
     const diff = await requestTextDiff(textA, textB, diffMode);
     if (latestDiffSeqByNode.get(nodeId) !== seq) return;
 
-    set((state) => ({
+    setWithoutHistory((state) => ({
       nodes: state.nodes.map((n) =>
         n.id === nodeId
           ? {
@@ -1822,7 +1837,7 @@ export const useGraphStore = create<GraphState>()(
       const data = (await res.json()) as AttributionResponse;
       if (seq !== latestAttributionSeq || controller.signal.aborted) return;
 
-      set((state) => {
+      setWithoutHistory((state) => {
         const nodeById = new Map(state.nodes.map((n) => [n.id, n]));
 
         const updatedNodes = state.nodes.map((n) => {
@@ -2027,7 +2042,7 @@ export const useGraphStore = create<GraphState>()(
 
       const hydrated = hydrateSnapshotPayload(snap);
       indexBeforeScrub = null;
-      set({
+      setWithoutHistory({
         liveWorkingBuffer: buffer,
         isTimeTraveling: true,
         timeTravelSnapshotId: snap.snapshot_id,
@@ -2116,7 +2131,7 @@ export const useGraphStore = create<GraphState>()(
         )
       : timelineEntries.length - 1;
 
-    set({
+    setWithoutHistory({
       nodes: liveWorkingBuffer.nodes,
       edges: liveWorkingBuffer.edges,
       totalTokens: liveWorkingBuffer.totalTokens,
@@ -2140,6 +2155,7 @@ export const useGraphStore = create<GraphState>()(
   applyTimeTravelSnapshot: () => {
     const { timeTravelSnapshotId } = get();
     if (!timeTravelSnapshotId) return;
+    useGraphStore.temporal.getState().clear();
     set({
       ...cancelScrub(),
       isTimeTraveling: false,
