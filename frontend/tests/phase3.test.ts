@@ -422,6 +422,27 @@ describe('useGraphStore Phase 3 streaming, attribution, cleanup & Phase 1/2 cont
     assert.deepEqual(editedPrompt.data.token_highlights, []);
   });
 
+  it('clears the compile indicator on reset without letting a stale response end the next compile', async () => {
+    const pending: Array<(response: Response) => void> = [];
+    globalThis.fetch = () => new Promise<Response>((resolve) => pending.push(resolve));
+
+    const first = useGraphStore.getState().compileGraph();
+    assert.equal(useGraphStore.getState().isCompiling, true);
+    useGraphStore.getState().resetGraph();
+    assert.equal(useGraphStore.getState().isCompiling, false);
+
+    const second = useGraphStore.getState().compileGraph();
+    pending[0](makeJsonResponse({ assembled_prompt: 'stale', total_context_tokens: 11 }));
+    await first;
+    assert.equal(useGraphStore.getState().isCompiling, true);
+    assert.equal(useGraphStore.getState().compileResult, null);
+
+    pending[1](makeJsonResponse({ assembled_prompt: 'current', total_context_tokens: 22 }));
+    await second;
+    assert.equal(useGraphStore.getState().isCompiling, false);
+    assert.equal(useGraphStore.getState().compileResult?.assembled_prompt, 'current');
+  });
+
   it('preserves Phase 1/2 compileGraph, forkNode, deleteNode, and resetGraph continuity', async () => {
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
